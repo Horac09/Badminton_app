@@ -2464,7 +2464,7 @@ class H(BaseHTTPRequestHandler):
             button = f'<a class="btn{" warn" if errs else ""}" href="/refresh?{urlencode(params)}">🔄 {_t("Obnovit", "Refresh")}</a>'
         hide_attr = "" if has_venues else " hidden"
         page = PAGE % {**_common_i18n(),
-                       "head": '<meta http-equiv=refresh content=3>' if loading else "",
+                       "head": '<link rel=icon type="image/svg+xml" href="{svg_icon}">' if loading else "",
                        "css": CSS, "theme": THEME_JS, "status": status, "button": button,
                        "cities": cities_tabs, "sports": sports_tabs, "days": days,
                        "bar": f'<div class=bar id=view-bar{hide_attr}>{"".join(bar)}</div>',
@@ -2572,31 +2572,6 @@ document.addEventListener('DOMContentLoaded',function(){
   CUR_CITY=c; CUR_SPORT=s; CUR_DAY=d;
   updateView();
   hidePast();
-  setInterval(hidePast,30000);
-  document.addEventListener('visibilitychange',function(){if(!document.hidden) hidePast();});
-  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
-});
-document.addEventListener('DOMContentLoaded',function(){
-  var defC=document.querySelector('.cities a').dataset.c;
-  var defS=document.querySelector('.sports a').dataset.s;
-  var defD=document.querySelector('.days a').dataset.d;
-  var c=localStorage.getItem('sel_city')||defC;
-  var s=localStorage.getItem('sel_sport')||defS;
-  var d=defD;
-  var h=location.hash.slice(1);
-  if(h){
-    var parts=h.split(':');
-    if(parts.length>=2&&document.getElementById('p-'+parts[0]+'-'+parts[1])){
-      c=parts[0]; s=parts[1];
-      if(parts[2]&&document.querySelector('.days a[data-d="'+parts[2]+'"]')) d=parts[2];
-    }else if(document.querySelector('.days a[data-d="'+parts[0]+'"]')){
-      d=parts[0];
-    }
-  }
-  if(!document.getElementById('p-'+c+'-'+s)){c=defC;s=defS;}
-  CUR_CITY=c; CUR_SPORT=s; CUR_DAY=d;
-  updateView();
-  hidePast();
   if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 });
 </script>"""
@@ -2615,6 +2590,8 @@ def export_site(out_dir):
     os.makedirs(out_dir, exist_ok=True)
     collect()
     all_slots = current_slots()
+    with _lock:
+        upd, errs = STATE["updated"], list(STATE["errors"])
     today = dt.date.today()
     cities_tabs = "".join(
         f'<a href="#c-{c["id"]}" data-c="{c["id"]}" onclick="showCity(\'{c["id"]}\');return false">'
@@ -2658,10 +2635,17 @@ def export_site(out_dir):
 
     first_has_v = bool(venues_for(CITIES[0]["id"], SPORTS[0]["id"]))
     hide_attr = "" if first_has_v else " hidden"
-    with _lock:
-        upd, errs = STATE["updated"], list(STATE["errors"])
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
-    head = ('<meta name=apple-mobile-web-app-capable content=yes>'
+    svg_icon = (
+        "data:image/svg+xml,"
+        "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+        "%3Crect width='64' height='64' rx='14' fill='%2316a34a'/%3E"
+        "%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' "
+        "font-family='sans-serif' font-size='28' font-weight='bold' fill='white'%3EVK%3C/text%3E%3C/svg%3E"
+    )
+    head = (f'<link rel=icon type="image/svg+xml" href="{svg_icon}">'
+            '<link rel=icon sizes="192x192" href="icon-192.png">'
+            '<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
             '<meta name=apple-mobile-web-app-title content="Volné kurty">'
             '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon-192.png">')
