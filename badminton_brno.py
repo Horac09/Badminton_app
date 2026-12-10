@@ -1050,22 +1050,118 @@ class Fit4AllClient:
 # ---------------------------------------------------------------- ADAPTÉR CLUB CLASSIC
 class ClubClassicClient:
     _resolved_ids = {}
+    _shared_sessions = {}
+    _shared_lock = threading.Lock()
 
     def __init__(self, cfg=None):
         self.c = cfg or CLUBCLASSIC[0]
+        u = urlparse(self.c["url"])
+        self.root_url = f"{u.scheme}://{u.netloc}/"
         key = (self.c["url"], self.c.get("sport_label", ""))
         self.activity_id = self._resolved_ids.get(key) or str(self.c["activity_id"])
         self._checked_menu = False
-        self.s = requests.Session()
-        self.s.headers.update({
-            "user-agent": UA,
-            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "accept-language": "cs,en-US;q=0.9,en;q=0.8",
-            "referer": f'{self.c["url"]}?page=day_overview&id={self.activity_id}',
-        })
+        self.last_error_html = ""
+        self._init_shared_state()
+
+    def _init_shared_state(self, reset=False):
+        with self._shared_lock:
+            st = self._shared_sessions.get(self.root_url)
+            if st is None or reset:
+                s = requests.Session()
+                s.headers.update({
+                    "user-agent": UA,
+                    "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                    "accept-language": "cs-CZ,cs;q=0.9,en;q=0.8",
+                    "upgrade-insecure-requests": "1",
+                    "sec-fetch-dest": "document",
+                    "sec-fetch-mode": "navigate",
+                    "sec-fetch-site": "none",
+                    "sec-fetch-user": "?1",
+                })
+                st = {
+                    "session": s,
+                    "initialized": False,
+                    "last_url": self.root_url,
+                    "use_curl": False,
+                    "cookie_file": None,
+                }
+                self._shared_sessions[self.root_url] = st
+            self._st = st
 
     def day_url(self, date):
         return f'{self.c["url"]}?page=day_overview&id={self.activity_id}&date={date.isoformat()}'
+
+    def _curl_get(self, url, referer=None):
+        import subprocess, tempfile
+        try:
+            from curl_cffi import requests as cffi_req
+            r = cffi_req.get(
+                url,
+                impersonate="chrome",
+                headers={"accept-language": "cs-CZ,cs;q=0.9,en;q=0.8", **({"referer": referer} if referer else {})},
+                cookies=self._st["session"].cookies.get_dict(),
+                timeout=TIMEOUT[1],
+            )
+            for k, v in r.cookies.items():
+                self._st["session"].cookies.set(k, v)
+            return r.status_code, r.text, str(r.url)
+        except ImportError:
+            pass
+
+        if not self._st["cookie_file"]:
+            fd, path = tempfile.mkstemp(prefix="cc_cookies_", suffix=".txt")
+            os.close(fd)
+            self._st["cookie_file"] = path
+
+        cmd = [
+            "curl", "-sS", "-L", "--compressed",
+            "--connect-timeout", str(TIMEOUT[0]),
+            "--max-time", str(TIMEOUT[1]),
+            "-A", UA,
+            "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "-H", "Accept-Language: cs-CZ,cs;q=0.9,en;q=0.8",
+            "-H", "Upgrade-Insecure-Requests: 1",
+            "-H", "Sec-Fetch-Dest: document",
+            "-H", "Sec-Fetch-Mode: navigate",
+            "-H", f"Sec-Fetch-Site: {'same-origin' if referer else 'none'}",
+            "-b", self._st["cookie_file"],
+            "-c", self._st["cookie_file"],
+            "-w", "\n__CC_STATUS__:%{http_code}",
+            url,
+        ]
+        if referer:
+            cmd.extend(["-e", referer])
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if res.returncode != 0:
+            raise RuntimeError(f"curl selhal ({res.returncode}): {res.stderr.strip()[:160]}")
+        body, _, code_str = res.stdout.rpartition("\n__CC_STATUS__:")
+        return int(code_str.strip() or 0), body, url
+
+    def _raw_get(self, url, referer=None):
+        if not self._st["use_curl"]:
+            hdrs = {"sec-fetch-site": "same-origin" if referer else "none"}
+            if referer:
+                hdrs["referer"] = referer
+            r = self._st["session"].get(url, headers=hdrs, timeout=TIMEOUT)
+            if r.status_code != 403:
+                return r.status_code, r.text, r.url
+            self._st["use_curl"] = True
+        return self._curl_get(url, referer=referer)
+
+    def _ensure_session(self):
+        if self._st["initialized"]:
+            return
+        code, html, final_url = self._raw_get(self.root_url)
+        if code == 403:
+            self.last_error_html = html
+            title = re.search(r"<title>\s*(.*?)\s*</title>", html, re.S | re.I)
+            reason = _clean_txt(title.group(1)) if title else "403 Forbidden"
+            raise RuntimeError(f"HTTP 403 na úvodní stránce ({reason} – server blokuje požadavky z této IP/sítě)")
+        if code >= 400:
+            raise RuntimeError(f"HTTP {code} při inicializaci session na {self.root_url}")
+        self._st["initialized"] = True
+        self._st["last_url"] = final_url or self.root_url
+        self._sync_season_id(html)
 
     def _sync_season_id(self, html):
         label = (self.c.get("sport_label") or "").strip().lower()
@@ -1087,19 +1183,30 @@ class ClubClassicClient:
         return False
 
     def fetch(self, date):
+        self._ensure_session()
         url = self.day_url(date)
-        r = self.s.get(url, timeout=TIMEOUT)
-        r.raise_for_status()
-        if self._sync_season_id(r.text):
+        code, html, final_url = self._raw_get(url, referer=self._st["last_url"])
+        if code == 403:
+            self._init_shared_state(reset=True)
+            self._ensure_session()
             url = self.day_url(date)
-            r = self.s.get(url, timeout=TIMEOUT)
-            r.raise_for_status()
-        self.s.headers["referer"] = url
-        if "denni-prehled" not in r.text and "<table" not in r.text.lower():
-            title = re.search(r"<title>\s*(.*?)\s*</title>", r.text, re.S | re.I)
-            raise RuntimeError(f"stránka bez tabulky rozvrhu (HTTP {r.status_code}, {len(r.text)} znaků, "
+            code, html, final_url = self._raw_get(url, referer=self._st["last_url"])
+        if code >= 400:
+            self.last_error_html = html
+            title = re.search(r"<title>\s*(.*?)\s*</title>", html, re.S | re.I)
+            reason = _clean_txt(title.group(1)) if title else f"HTTP {code}"
+            raise RuntimeError(f"HTTP {code} ({reason}) pro {url}")
+        if self._sync_season_id(html):
+            url = self.day_url(date)
+            code, html, final_url = self._raw_get(url, referer=final_url)
+            if code >= 400:
+                raise RuntimeError(f"HTTP {code} po přepnutí sezónního ID pro {url}")
+        self._st["last_url"] = final_url or url
+        if "denni-prehled" not in html and "<table" not in html.lower():
+            title = re.search(r"<title>\s*(.*?)\s*</title>", html, re.S | re.I)
+            raise RuntimeError(f"stránka bez tabulky rozvrhu (HTTP {code}, {len(html)} znaků, "
                                f"titulek: {title.group(1)[:80] if title else '–'})")
-        return r.text
+        return html
 
 # ---------------------------------------------------------------- POMOCNÉ & PŘEKLADY (CZ / EN)
 try:
