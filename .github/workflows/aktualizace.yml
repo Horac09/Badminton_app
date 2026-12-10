@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
@@ -29,7 +30,7 @@ jobs:
           python-version: "3.12"
       - run: pip install requests tzdata pillow
       - run: python badminton_brno.py --export site    # ikony z icon.png vyrobí skript sám
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: site
       - id: deployment
