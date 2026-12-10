@@ -1985,17 +1985,23 @@ def _cell_html(lst, venue, tm):
     head = f'<div class=ph><b>{htmlmod.escape(venue)}</b><span>{tm}</span></div>'
     return cls, f'<details><summary>{label}</summary><div class=courts>{head}{"".join(items)}</div></details>'
 
-def _venue_head(v, maps_dict):
+def _venue_head(v, maps_dict, err_reason=None):
     maps = maps_dict.get(v)
     pin = (f'<a class=pin href="{htmlmod.escape(maps)}" target=_blank rel=noopener '
            f'title="Otevřít v Google Mapách" data-title-en="Open in Google Maps">📍</a>') if maps else ""
-    return f'<th data-venue="{htmlmod.escape(v)}"><div class=vh><span>{htmlmod.escape(v)}</span>{pin}</div></th>'
+    badge = ""
+    if err_reason:
+        r_cs, r_en = err_reason
+        badge = (f'<span class=verr title="{htmlmod.escape(r_cs)}" '
+                 f'data-title-en="{htmlmod.escape(r_en)}">⚠ {_t("chyba načtení", "load error")}</span>')
+    return f'<th data-venue="{htmlmod.escape(v)}"><div class=vh><span>{htmlmod.escape(v)}</span>{badge}{pin}</div></th>'
 
-def render_grid(slots, day, show_later, city_obj, sport_obj):
+def render_grid(slots, day, show_later, city_obj, sport_obj, errs=None):
     venues = venues_for(city_obj["id"], sport_obj["id"])
     maps_dict = maps_for(city_obj["id"], sport_obj["id"])
     if not venues:
         return _wip_html(city_obj, sport_obj)
+    verrs = _venue_errors(errs, city_obj["id"], sport_obj["id"])
     times, cells = build_grid(slots, day, show_later)
     if not times:
         return f'<div class=empty>{_t("V tento den není nic volného 😕", "No free courts on this day 😕")}</div>'
@@ -2015,7 +2021,7 @@ def render_grid(slots, day, show_later, city_obj, sport_obj):
                 span[(tm, v)], span[(t2, v)] = 2, 0
             else:
                 span[(tm, v)] = 1
-    head = "<tr><th class=tcol></th>" + "".join(_venue_head(v, maps_dict) for v in venues) + "</tr>"
+    head = "<tr><th class=tcol></th>" + "".join(_venue_head(v, maps_dict, verrs.get(v)) for v in venues) + "</tr>"
     rows = []
     for tm in times:
         full = tm.endswith(":00")
@@ -2169,6 +2175,12 @@ details[open] .courts{display:flex;flex-direction:column;position:fixed;z-index:
 .errs{margin-top:14px;color:var(--err);font-size:12px}
 .errs summary{color:var(--err);padding:4px 0;justify-content:flex-start}
 .load{color:#d97706;font-weight:600}
+.verr{font-size:10px;font-weight:600;color:var(--err);background:rgba(220,38,38,.12);padding:1px 6px;border-radius:999px;line-height:1.3}
+.errbox{margin-top:16px;padding:12px 14px;border-radius:14px;background:var(--card);border:1px solid rgba(220,38,38,.35);box-shadow:var(--shadow);font-size:13px}
+.errtitle{font-weight:600;color:var(--err);margin-bottom:6px}
+.errbox ul{margin:0 0 6px;padding-left:18px;line-height:1.5}
+.errs{margin-top:6px;color:var(--muted);font-size:12px}
+.errs summary{color:var(--muted);padding:2px 0;justify-content:flex-start}
 @media (max-width:700px){
   header{padding:10px 10px 6px}main{padding:8px 6px 12px}h1{font-size:18px}
   table.grid th{font-size:10px;padding:8px 1px 6px;letter-spacing:-.02em}col.ct{width:42px}td.tcol{padding-left:6px;font-size:11px}
@@ -2312,11 +2324,65 @@ def _day_tab(d, sel, href, extra=""):
     return (f'<a class="{"sel" if sel else ""}{we}" href="{href}" data-d="{d.isoformat()}"{extra}>'
             f'{_t(DOW_CS[d.weekday()], DOW_EN[d.weekday()])}<b>{d.day}</b></a>')
 
+def _human_err_reason(raw):
+    s = raw.lower()
+    if "403" in s or "forbidden" in s or "blokuje" in s:
+        return ("rezervační web dočasně omezil přístup automatickým dotazům (HTTP 403)",
+                "booking website temporarily blocked automated requests (HTTP 403)")
+    if "timeout" in s or "timed out" in s:
+        return ("rezervační server nestihl odpovědět včas (vypršel časový limit)",
+                "booking server did not respond in time (timeout)")
+    if "connection" in s or "10054" in s or "reset" in s or "ssl" in s:
+        return ("nepodařilo se navázat spojení se serverem sportoviště",
+                "could not connect to the venue booking server")
+    if "500" in s or "502" in s or "503" in s or "504" in s:
+        return ("rezervační systém má momentálně vlastní výpadek (chyba serveru)",
+                "booking system is currently experiencing a server outage")
+    if "bez tabulky" in s or "bez rozvrhu" in s or "bez rozpisu" in s or "nevrátila" in s:
+        return ("web sportoviště vrátil stránku bez rozvrhu kurtů",
+                "venue website returned a page without a court schedule")
+    return ("data se při poslední aktualizaci nepodařilo stáhnout",
+            "failed to fetch schedule data during the last update")
+
+def _venue_errors(errs, city, sport):
+    """Vrátí slovník {název_sportoviště: (důvod_cs, důvod_en)} pro zobrazení u sloupce."""
+    out = {}
+    venues = venues_for(city, sport)
+    for e in errs or []:
+        # Kontrola, zda chyba patří do zvoleného města/sportu (pokud je v textu uvedeno "(city/sport)")
+        m = re.search(r"\(([a-z]+)/([a-z]+)\)", e)
+        if m and (m.group(1) != city or m.group(2) != sport):
+            continue
+        for v in venues:
+            if e.startswith(v) and v not in out:
+                out[v] = _human_err_reason(e)
+    return out
+
 def _errs_html(errs):
     if not errs:
         return ""
-    return (f'<details class=errs><summary>⚠ {len(errs)} {_t("chyb při načítání", "loading errors")}</summary>'
-            + "".join(f"<div>{htmlmod.escape(e)}</div>" for e in errs) + "</details>")
+    grouped = {}
+    for e in errs:
+        # Extrahuje název haly (a případně sport v závorce) před dvojtečkou
+        head = e.split(":", 1)[0].strip()
+        head = re.sub(r"\s+\d{1,2}\.\d{1,2}\.$", "", head)
+        reason = _human_err_reason(e)
+        grouped.setdefault((head, reason), 0)
+        grouped[(head, reason)] += 1
+
+    items = []
+    for (head, (r_cs, r_en)), cnt in grouped.items():
+        items.append(
+            f'<li><b>{htmlmod.escape(head)}</b>: {_t(r_cs, r_en)}</li>'
+        )
+    tech = "".join(f"<div>{htmlmod.escape(e)}</div>" for e in errs)
+    return (
+        f'<div class=errbox>'
+        f'<div class=errtitle>⚠ {_t("Některé rozvrhy se při poslední aktualizaci nepodařilo načíst (proto jsou v tabulce prázdné):", "Some schedules failed to load during the last update (which is why their columns are empty):")}</div>'
+        f'<ul>{"".join(items)}</ul>'
+        f'<details class=errs><summary>{_t("Zobrazit technické detaily", "Show technical details")} ({len(errs)})</summary>{tech}</details>'
+        f'</div>'
+    )
 
 def _max_days():
     return max([DAYS_AHEAD + 1] + [c.get("days_ahead", DAYS_AHEAD) + 1 for c in _ALL_CFG])
@@ -2388,6 +2454,8 @@ class H(BaseHTTPRequestHandler):
         with _lock:
             loading, done, total = STATE["loading"], STATE["done"], STATE["total"]
             upd, dur, errs = STATE["updated"], STATE.get("duration"), list(STATE["errors"])
+        body = (render_grid(slots, day, show_later, city_map[city], sport_map[sport], errs) if view == "grid"
+        else render_list(slots, day, show_later, show_all, city_map[city], sport_map[sport]))
         if loading:
             status = f'<span class=load>{_t("Načítám…", "Loading…")} {done}/{total}</span>'
             button = ""
@@ -2579,8 +2647,8 @@ def export_site(out_dir):
                     ds = (today + dt.timedelta(days=i)).isoformat()
                     days_html.append(
                         f'<div class=day data-d="{ds}" hidden>'
-                        f'<div class=v-now>{render_grid(cs_slots, ds, False, c, sp)}</div>'
-                        f'<div class=v-later>{render_grid(cs_slots, ds, True, c, sp)}</div></div>'
+                        f'<div class=v-now>{render_grid(cs_slots, ds, False, c, sp, errs)}</div>'
+                        f'<div class=v-later>{render_grid(cs_slots, ds, True, c, sp, errs)}</div></div>'
                     )
                 panels.append(f'<div class=panel id="p-{cid}-{sid}" data-has-venues=1{" hidden" if not is_first else ""}>'
                               f'{"".join(days_html)}</div>')
