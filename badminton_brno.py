@@ -3,7 +3,8 @@
 Badminton Brno - přehled volných kurtů
   * TJ Tesla (Reenio)
   * Xarena Slatina (Bizzy / e-rezervace.cz)
-  * Centrum Viktoria, Kuklenská (Clubspire timeline)
+  * Badminton Líšeň (Bizzy / e-rezervace.cz)
+  * Centrum Viktoria (Clubspire timeline)
   * Ivanovice (Memberzone – rozpis)
   * Hala Sprint (Memberzone – Sportoviste.aspx)
   * Fit4All (online-rezervace?date=…&activity=6)
@@ -15,15 +16,15 @@ Spuštění:
     python badminton_brno.py --cli                       # výpis volných slotů do konzole
     python badminton_brno.py --export site               # statický web pro mobil (GitHub Pages)
     python badminton_brno.py --dump-xarena 25.11.2026    # ladění jednotlivých hal
+    python badminton_brno.py --dump-lisen 17.12.2026
     python badminton_brno.py --dump-viktoria 25.11.2026
-    python badminton_brno.py --dump-kuklenska 25.11.2026
     python badminton_brno.py --dump-memberzone 01.12.2026
     python badminton_brno.py --dump-sprint
     python badminton_brno.py --dump-fit4all 25.11.2026
 
 JAK PŘIDAT DALŠÍ HALU / KURTY (viz KONFIGURACE níže):
   * Reenio (jako TJ Tesla)          -> přidat kurt do VENUES[..]["resources"] nebo novou položku do VENUES
-  * Clubspire (jako Viktoria)       -> přidat položku do CLUBSPIRE (adresa + "sport_name")
+  * Bizzy / e-rezervace.cz          -> přidat položku do BIZZY (URL + service_id z cURL)
   * Memberzone Sportoviste.aspx     -> přidat položku do SPORTOVISTE (stačí URL stránky sportoviště)
   * jiný rezervační systém          -> potřeba nový adaptér (pošlete cURL)
   * u každé haly lze vyplnit "maps" = odkaz na Google Mapy (zobrazí se 📍 v záhlaví)
@@ -61,48 +62,40 @@ VENUES = [
     },
 ]
 
-# --- Bizzy / e-rezervace
-XARENA = {
-    "name": "Xarena Slatina",
-    "maps": "https://maps.app.goo.gl/ekHmvTmJoYa74KTz5",
-    "url": "https://xarena.e-rezervace.cz/Branch/pages/Schedule.faces",
-    "service_id": "40106",        # výběr služby badminton
-    "days_ahead": 14,
-    "parallel": 3,
-    "cookie": "",
-}
-
-# --- Clubspire timeline (Viktoria, Kuklenská, …)
-#   sport_index / sport_count = pořadí sportu v zaškrtávátkách tc[i].s; None = zjistí se ze stránky podle sport_name
-CLUBSPIRE = [
+# --- Bizzy / e-rezervace.cz (lze přidat další kluby se stejným systémem)
+BIZZY = [
     {
-        "name": "Centrum Viktoria",
-        "maps": "https://maps.app.goo.gl/JddTpoGSQcCJxsYu8",
-        "base": "https://rezervace.centrumviktoria.cz:18443",
-        "sport_name": "Badminton",
-        "sport_index": 1,          # ověřeno z cURL
-        "sport_count": 5,
+        "name": "Xarena Slatina",
+        "maps": "https://maps.app.goo.gl/ekHmvTmJoYa74KTz5",
+        "url": "https://xarena.e-rezervace.cz/Branch/pages/Schedule.faces",
+        "service_id": "40106",        # výběr služby badminton
         "days_ahead": 14,
-        "parallel": 1,             # server shazuje souběžná spojení
-        "delay": 1.0,
-        "enabled": True,           # False = nenačítat (např. na firemní VPN)
+        "parallel": 3,
+        "cookie": "",
     },
     {
-        "name": "Kuklenská",
-        "maps": "https://maps.app.goo.gl/bTSvdZsgowqxTm9M6",
-        "base": "https://kuklenska.clubspire.cz",
-        "sport_name": "Badminton",
-        "sport_index": 0,          # ověřeno z cURL: jediný sport tc[0]
-        "sport_count": 1,
-        "extra": {"check_all": "on"},
-        "block": 60,               # hodinové sloupce (cena je uvedena za 15 min)
+        "name": "Badminton Líšeň",
+        "maps": "https://maps.app.goo.gl/P7ACjNErnbhzUGvd9",
+        "url": "https://badmintonlisen.e-rezervace.cz/Branch/pages/Schedule.faces",
+        "service_id": "41439",        # výběr služby badminton
         "days_ahead": 14,
-        "parallel": 1,
-        "delay": 1.0,
-        "enabled": True,
+        "parallel": 3,
+        "cookie": "",
     },
 ]
-VIKTORIA = CLUBSPIRE[0]           # zpětná kompatibilita
+
+# --- Clubspire timeline
+VIKTORIA = {
+    "name": "Centrum Viktoria",
+    "maps": "https://maps.app.goo.gl/JddTpoGSQcCJxsYu8",
+    "base": "https://rezervace.centrumviktoria.cz:18443",
+    "sport_index": 1,      # tc[1].s=true = badminton
+    "sport_count": 5,
+    "days_ahead": 14,
+    "parallel": 1,         # server shazuje souběžná spojení
+    "delay": 1.0,
+    "enabled": True,       # False = nenačítat (např. na firemní VPN, která Viktorii blokuje)
+}
 
 # --- Memberzone rozpis (Ivanovice)
 MEMBERZONE = {
@@ -136,7 +129,7 @@ FIT4ALL = {
 }
 
 # pořadí sloupců v mřížce + odkazy na mapy
-_ALL_CFG = VENUES + [XARENA] + CLUBSPIRE + [MEMBERZONE] + SPORTOVISTE + [FIT4ALL]
+_ALL_CFG = VENUES + BIZZY + [VIKTORIA, MEMBERZONE] + SPORTOVISTE + [FIT4ALL]
 VENUE_ORDER = [c["name"] for c in _ALL_CFG]
 VENUE_MAPS = {c["name"]: c.get("maps", "") for c in _ALL_CFG}
 
@@ -249,14 +242,23 @@ class ReenioClient:
         r.raise_for_status()
         return r.json()
 
-# ---------------------------------------------------------------- ADAPTÉR BIZZY / E-REZERVACE (Xarena)
-class XarenaClient:
-    SUBMIT_CANDIDATES = ["scheduleNavigForm:j_id209", "scheduleNavigForm:j_id211",
-                         "scheduleNavigForm:j_id204"]
+# ---------------------------------------------------------------- ADAPTÉR BIZZY / E-REZERVACE (Xarena, Líšeň, …)
+class BizzyClient:
+    # (submit_id, day_offset): offset=0 = přímý výběr data v kalendáři; offset=-1 = tlačítko "+1 den"
+    DEFAULT_MODES = [
+        ("scheduleNavigForm:j_id209", 0),
+        ("scheduleNavigForm:j_id200", -1),
+        ("scheduleNavigForm:j_id205", 0),
+        ("scheduleNavigForm:j_id211", 0),
+        ("scheduleNavigForm:j_id204", 0),
+    ]
 
-    def __init__(self, cfg=XARENA):
+    def __init__(self, cfg):
         self.c = cfg
-        self.submit_id = self.SUBMIT_CANDIDATES[0]
+        u = urlparse(cfg["url"])
+        self.host = u.hostname or ""
+        self.origin = f"{u.scheme}://{u.netloc}"
+        self.modes = list(self.DEFAULT_MODES)
         self.select_name = "scheduleNavigForm:j_id214"
         self.last_html = ""
         self._new_session()
@@ -264,8 +266,8 @@ class XarenaClient:
     def _new_session(self):
         self.s = requests.Session()
         self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9"})
-        if self.c.get("cookie"):
-            self.s.cookies.set("JSESSIONID", self.c["cookie"], domain="xarena.e-rezervace.cz")
+        if self.c.get("cookie") and self.host:
+            self.s.cookies.set("JSESSIONID", self.c["cookie"], domain=self.host)
         self.view_state = None
         self.first_html = ""
 
@@ -275,18 +277,26 @@ class XarenaClient:
              re.search(r'value="([^"]+)"[^>]*name="javax\.faces\.ViewState"', html))
         return m.group(1) if m else None
 
-    def _learn_select(self, html):
+    def _learn_from_html(self, html):
         for m in re.finditer(r'<select[^>]*name="(scheduleNavigForm:j_id\d+)"(.*?)</select>', html, re.S):
             if f'value="{self.c["service_id"]}"' in m.group(2):
                 self.select_name = m.group(1)
-                return
+                break
+        extra = []
+        cal = re.search(r'schedule_calendar.{0,3000}?A4J\.AJAX\.Submit\([^)]*?(scheduleNavigForm:j_id\d+)', html, re.S)
+        if cal:
+            extra.append((cal.group(1), 0))
+        extra.append((self.select_name, 0))
+        for item in extra:
+            if item not in self.modes:
+                self.modes.insert(0, item)
 
     def _init_session(self):
         r = self.s.get(self.c["url"], timeout=20)
         r.raise_for_status()
         self.first_html = r.text
         self.view_state = self._vs(r.text)
-        self._learn_select(r.text)
+        self._learn_from_html(r.text)
 
     @staticmethod
     def _returned_date(html):
@@ -297,13 +307,13 @@ class XarenaClient:
     def _has_schedule(html):
         return "scheduleTimeHeader" in html and "horizontalRowHeader" in html
 
-    def _post(self, date, submit_id):
+    def _post(self, post_date, submit_id):
         if not self.view_state:
             self._init_session()
         data = {
             "AJAXREQUEST": "scheduleNavigForm:schedule-navig-region",
-            "scheduleNavigForm:schedule_calendarInputDate": date.strftime("%d.%m.%Y"),
-            "scheduleNavigForm:schedule_calendarInputCurrentDate": date.strftime("%m/%Y"),
+            "scheduleNavigForm:schedule_calendarInputDate": post_date.strftime("%d.%m.%Y"),
+            "scheduleNavigForm:schedule_calendarInputCurrentDate": post_date.strftime("%m/%Y"),
             self.select_name: self.c["service_id"],
             "scheduleNavigForm:view_filter_menu": "horizontal_service_day",
             "scheduleNavigForm_SUBMIT": "1",
@@ -311,43 +321,46 @@ class XarenaClient:
             submit_id: submit_id,
         }
         r = self.s.post(self.c["url"], data=data, timeout=20, headers={
-            "Accept": "*/*", "Origin": "https://xarena.e-rezervace.cz", "Referer": self.c["url"],
+            "Accept": "*/*", "Origin": self.origin, "Referer": self.c["url"],
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
         r.raise_for_status()
+        self.view_state = self._vs(r.text) or self.view_state
         return r.text
 
     def fetch(self, date):
+        if not self.view_state:
+            self._init_session()
         tried = []
-        for sid in [self.submit_id] + [c for c in self.SUBMIT_CANDIDATES if c != self.submit_id]:
+        primary_html = None
+        for mode in list(self.modes):
+            sid, offset = mode
+            post_date = date + dt.timedelta(days=offset)
             for fresh in (False, True):
                 if fresh:
                     self._new_session()
-                html = self._post(date, sid)
-                self.last_html = html
+                html = self._post(post_date, sid)
+                if primary_html is None or self._has_schedule(html):
+                    primary_html = html
+                self.last_html = primary_html
                 got = self._returned_date(html)
                 if got == date or (got is None and self._has_schedule(html)):
-                    self.submit_id = sid
+                    if sid != self.select_name:
+                        self.modes.remove(mode)
+                        self.modes.insert(0, mode)
                     return date, html
                 info = got if got else ("rozvrh bez data" if self._has_schedule(html)
                                         else f"bez rozvrhu, {len(html)} znaků")
-                tried.append(f"{sid.split(':')[1]}{'+nová session' if fresh else ''} -> {info}")
-        raise RuntimeError(f"Xarena nevrátila den {date:%d.%m.%Y} (zkoušeno: {'; '.join(tried)})")
+                tried.append(f"{sid.split(':')[1]}({offset:+d}){'+nová session' if fresh else ''} -> {info}")
+        raise RuntimeError(f'{self.c["name"]} nevrátila den {date:%d.%m.%Y} (zkoušeno: {"; ".join(tried)})')
 
-# ---------------------------------------------------------------- ADAPTÉR CLUBSPIRE (Viktoria, Kuklenská)
-class ClubspireClient:
-    """
-    POST /timeline/day: tc[i].s = zaškrtnutý sport, criteriaTimestamp = den (ms), _csrf = token ze stránky.
-    Pořadí sportu (sport_index) a jejich počet se zjistí ze stránky, pokud nejsou v konfiguraci.
-    """
+# ---------------------------------------------------------------- ADAPTÉR CENTRUM VIKTORIA
+class ViktoriaClient:
     def __init__(self, cfg=VIKTORIA):
         self.c = cfg
         self.s = requests.Session()
         self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9", "Connection": "close"})
         self.csrf = None
         self.first_html = ""
-        self.index = cfg.get("sport_index")
-        self.count = cfg.get("sport_count")
-        self.sports = {}            # zjištěné sporty: index -> název
 
     @staticmethod
     def _csrf(html):
@@ -357,36 +370,11 @@ class ClubspireClient:
              re.search(r'<meta[^>]*content="([^"]+)"[^>]*name="_csrf"', html))
         return m.group(1) if m else None
 
-    def _detect_sports(self, html):
-        idx = sorted({int(i) for i in re.findall(r'name="_?tc\[(\d+)\]\.s"', html)})
-        if idx and not self.count:
-            self.count = max(idx) + 1
-        # názvy sportů: <label for="tc0.s1">Badminton</label>, případně text za inputem
-        for i, label in re.findall(r'<label[^>]*for="tc(\d+)\.s\d*"[^>]*>(.*?)</label>', html, re.S):
-            self.sports[int(i)] = re.sub(r"<[^>]+>|\s+", " ", label).strip()
-        if not self.sports:
-            pos = [(int(m.group(1)), m.start()) for m in re.finditer(r'name="tc\[(\d+)\]\.s"', html)]
-            for k, (i, p) in enumerate(pos):
-                end = pos[k + 1][1] if k + 1 < len(pos) else p + 800
-                txt = re.sub(r"<[^>]+>|\s+", " ", html[p:end])
-                txt = re.sub(r'^.*?>', "", txt).strip()
-                self.sports[i] = txt[:60]
-        if self.index is None:
-            want = (self.c.get("sport_name") or "badminton").lower()
-            for i, label in sorted(self.sports.items()):
-                if want in label.lower():
-                    self.index = i
-                    break
-
     def _init_session(self):
-        r = self.s.get(self.c["base"] + "/timeline/day?lang=cs", timeout=20)
+        r = self.s.get(self.c["base"] + "/timeline/day", timeout=20)
         r.raise_for_status()
         self.first_html = r.text
         self.csrf = self._csrf(r.text)
-        self._detect_sports(r.text)
-        if self.index is None:
-            raise RuntimeError(f"nenašel jsem sport „{self.c.get('sport_name')}“ (nalezeno: "
-                               f"{', '.join(f'{k}={v}' for k, v in sorted(self.sports.items())) or 'nic'})")
 
     @staticmethod
     def _ts(date):
@@ -399,11 +387,10 @@ class ClubspireClient:
         if not self.csrf:
             self._init_session()
         data = []
-        for i in range(self.count or (self.index + 1)):
-            if i == self.index:
+        for i in range(self.c["sport_count"]):
+            if i == self.c["sport_index"]:
                 data.append((f"tc[{i}].s", "true"))
             data.append((f"_tc[{i}].s", "on"))
-        data += list(self.c.get("extra", {}).items())
         data += [("criteriaTimestamp", str(self._ts(date))), ("_csrf", self.csrf or "")]
         r = self.s.post(self.c["base"] + "/timeline/day", data=data, timeout=20, headers={
             "Accept": "*/*", "Origin": self.c["base"], "Referer": self.c["base"] + "/timeline/day",
@@ -412,8 +399,6 @@ class ClubspireClient:
         r.raise_for_status()
         self.csrf = self._csrf(r.text) or self.csrf
         return r.text
-
-ViktoriaClient = ClubspireClient   # zpětná kompatibilita
 
 # ---------------------------------------------------------------- ADAPTÉR MEMBERZONE ROZPIS (Ivanovice)
 class MemberzoneClient:
@@ -576,13 +561,7 @@ class Fit4AllClient:
     def __init__(self, cfg=FIT4ALL):
         self.c = cfg
         self.s = requests.Session()
-        self.s.headers.update({
-            "user-agent": UA,
-            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "accept-language": "cs-CZ,cs;q=0.9,en;q=0.8",
-            "referer": "https://www.fit4all.cz/cs/online-rezervace",
-        })
-        self.s.cookies.set("cookie_consent_user_accepted", "true", domain="www.fit4all.cz")
+        self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9"})
 
     def day_url(self, date):
         return f'{self.c["url"]}?date={date.isoformat()}&activity={self.c["activity"]}'
@@ -590,10 +569,6 @@ class Fit4AllClient:
     def fetch(self, date):
         r = self.s.get(self.day_url(date), timeout=20)
         r.raise_for_status()
-        if "court-cell" not in r.text:
-            title = re.search(r"<title>\s*(.*?)\s*</title>", r.text, re.S | re.I)
-            raise RuntimeError(f"stránka bez rozvrhu (HTTP {r.status_code}, {len(r.text)} znaků, "
-                               f"titulek: {title.group(1)[:80] if title else '–'}, adresa: {r.url})")
         return r.text
 
 # ---------------------------------------------------------------- POMOCNÉ
@@ -674,8 +649,10 @@ def parse_terms(data, now=None):
                         "price": price, "block": int(step.total_seconds() // 60)})
     return out
 
-# ---------------------------------------------------------------- PARSER Xarena
+# ---------------------------------------------------------------- PARSER Bizzy / e-rezervace
 def parse_xarena(html, now=None, day=None):
+    if not html:
+        return []
     now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
     m = re.search(r'schedule_calendarInputDate"[^>]*value="(\d{1,2})\.(\d{1,2})\.(\d{4})"', html)
     if m:
@@ -686,8 +663,19 @@ def parse_xarena(html, now=None, day=None):
     courts = re.findall(r'class="horizontalRowHeader[^"]*"[^>]*title="([^"]+)"', html)
     if not times or not courts:
         return []
-    sd = re.search(r'var scheduleData = (\{.*?\});\s*//', html, re.S)
-    events = json.loads(sd.group(1)).get("events", []) if sd else []
+    step_min = 60
+    if len(times) >= 2:
+        diff = (int(times[1][0]) * 60 + int(times[1][1])) - (int(times[0][0]) * 60 + int(times[0][1]))
+        if 0 < diff <= 120:
+            step_min = diff
+    events = []
+    sd = re.search(r'var scheduleData\s*=\s*', html)
+    if sd:
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(html, sd.end())
+            events = obj.get("events", [])
+        except Exception:
+            pass
     busy = set()
     for e in events:
         (c0, r0), (c1, r1) = e["start"], e["end"]
@@ -701,18 +689,16 @@ def parse_xarena(html, now=None, day=None):
             if b0 < now:
                 continue
             out.append({"court": court.strip().capitalize(), "start": b0.strftime("%Y-%m-%d %H:%M"),
-                        "end": (b0 + dt.timedelta(hours=1)).strftime("%Y-%m-%d %H:%M"),
-                        "free": (c, r) not in busy, "opens": None, "price": None, "block": 60})
+                        "end": (b0 + dt.timedelta(minutes=step_min)).strftime("%Y-%m-%d %H:%M"),
+                        "free": (c, r) not in busy, "opens": None, "price": None, "block": step_min})
     return out
 
-# ---------------------------------------------------------------- PARSER Clubspire (Viktoria, Kuklenská)
+# ---------------------------------------------------------------- PARSER Viktoria
 _VK_CELL = re.compile(
-    r'<td class="([^"]*)"[^>]*>\s*<div class=\'holder\'>\s*<a class=\'book ajax_popup_trigger\'\s+'
+    r'<td class="([^"]*)">\s*<div class=\'holder\'>\s*<a class=\'book ajax_popup_trigger\'\s+'
     r'href=\'([^\']*reservationStartTime/(\d{4}-\d\d-\d\dT\d\d:\d\d)[^\']*)\'(.*?)</td>', re.S)
 
-def parse_clubspire(html, now=None, block=None):
-    """'can_book' = volno, 'full…' = obsazeno (jen náhradník).
-    block = délka slotu v min (Kuklenská má hodinové sloupce, ale cenu uvádí za 15 min)."""
+def parse_viktoria(html, now=None):
     now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
     out = []
     for m in _VK_CELL.finditer(html):
@@ -722,17 +708,14 @@ def parse_clubspire(html, now=None, block=None):
         b0 = dt.datetime.strptime(start, "%Y-%m-%dT%H:%M")
         if b0 < now:
             continue
-        unit = int(price.group(2)) if price else 30
-        blk = block or unit
+        block = int(price.group(2)) if price else 30
         c = cls.split()
         free = "can_book" in c and not any(x.startswith("full") for x in c)
         out.append({"court": court.group(1) if court else "?", "start": b0.strftime("%Y-%m-%d %H:%M"),
-                    "end": (b0 + dt.timedelta(minutes=blk)).strftime("%Y-%m-%d %H:%M"),
-                    "free": free, "opens": None, "block": blk, "unit": unit,
+                    "end": (b0 + dt.timedelta(minutes=block)).strftime("%Y-%m-%d %H:%M"),
+                    "free": free, "opens": None, "block": block,
                     "price": int(price.group(1)) if price else None})
     return out
-
-parse_viktoria = parse_clubspire   # zpětná kompatibilita
 
 # ---------------------------------------------------------------- PARSER Memberzone rozpis (Ivanovice)
 _MZ_ROW = re.compile(r'<tr id="[^"]*RADEK_DAY_\d+"[^>]*>\s*<td[^>]*class="color_tmava_bcg">([^<]+)</td>(.*?)</tr>', re.S)
@@ -793,6 +776,10 @@ def parse_sportoviste(html, now=None):
 _F4_CELL = re.compile(r'<div\b([^>]*class="court-cell[^"]*"[^>]*)>', re.S)
 
 def parse_fit4all(html, now=None):
+    """
+    Každý 30min slot = <div data-name="Badminton KURT 1" data-date="25.11.2026" data-start-time="7:00"
+    class="court-cell court-cell-free|court-cell-booked ...">.
+    """
     now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
     out = []
     for m in _F4_CELL.finditer(html):
@@ -843,28 +830,29 @@ def _reenio_task(v, rid, court, slug, date):
         return view
     return (f'{v["name"]}|{rid}|{date}', run)
 
-def _xarena_task(days):
+def _bizzy_task(cfg, days):
+    host = urlparse(cfg["url"]).hostname or cfg["name"]
     def run():
-        with host_slot("xarena", XARENA["parallel"]):
-            pages, errs = fetch_days(XarenaClient, lambda c, d: c.fetch(d), days, XARENA["name"])
+        with host_slot(host, cfg.get("parallel", PER_HOST)):
+            pages, errs = fetch_days(lambda: BizzyClient(cfg), lambda c, d: c.fetch(d), days, cfg["name"])
         _report(errs)
         def view(now):
-            return [{**t, "venue": XARENA["name"], "link": XARENA["url"]}
+            return [{**t, "venue": cfg["name"], "link": cfg["url"]}
                     for d, html in pages for t in parse_xarena(html, now, d)]
         return view
-    return (f'xarena|{days[0]}', run)
+    return (f'bizzy|{cfg["name"]}|{days[0]}', run)
 
-def _clubspire_task(cfg, days):
+def _viktoria_task(days):
     def run():
-        with host_slot(cfg["base"], cfg.get("parallel", 1)):
-            pages, errs = fetch_days(lambda: ClubspireClient(cfg), lambda c, d: c.fetch(d), days,
-                                     cfg["name"], cfg.get("delay", 0))
+        with host_slot("viktoria", VIKTORIA["parallel"]):
+            pages, errs = fetch_days(ViktoriaClient, lambda c, d: c.fetch(d), days,
+                                     VIKTORIA["name"], VIKTORIA.get("delay", 0))
         _report(errs)
         def view(now):
-            return [{**t, "venue": cfg["name"], "link": cfg["base"] + "/timeline/day?lang=cs"}
-                    for html in pages for t in parse_clubspire(html, now, cfg.get("block"))]
+            return [{**t, "venue": VIKTORIA["name"], "link": VIKTORIA["base"] + "/timeline/day"}
+                    for html in pages for t in parse_viktoria(html, now)]
         return view
-    return (f'clubspire|{cfg["name"]}|{days[0]}', run)
+    return (f'viktoria|{days[0]}', run)
 
 def _memberzone_task(days):
     def run():
@@ -921,12 +909,12 @@ def build_tasks():
         for rid, (court, slug) in v["resources"].items():
             for off in range(0, DAYS_AHEAD, 7):
                 tasks.append(_reenio_task(v, rid, court, slug, (today + dt.timedelta(days=off)).isoformat()))
-    for ch in _chunks(_days(XARENA["days_ahead"]), XARENA["parallel"]):
-        tasks.append(_xarena_task(ch))
-    for cfg in CLUBSPIRE:
-        if cfg.get("enabled", True):
-            for ch in _chunks(_days(cfg["days_ahead"]), cfg.get("parallel", 1)):
-                tasks.append(_clubspire_task(cfg, ch))
+    for cfg in BIZZY:
+        for ch in _chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", PER_HOST)):
+            tasks.append(_bizzy_task(cfg, ch))
+    if VIKTORIA.get("enabled", True):
+        for ch in _chunks(_days(VIKTORIA["days_ahead"]), VIKTORIA["parallel"]):
+            tasks.append(_viktoria_task(ch))
     for ch in _chunks(_days(MEMBERZONE["days_ahead"]), MEMBERZONE["parallel"]):
         tasks.append(_memberzone_task(ch))
     for cfg in SPORTOVISTE:
@@ -1002,6 +990,7 @@ def build_grid(slots, day, show_later):
         while t < end:
             cells.setdefault(t.strftime("%H:%M"), {}).setdefault(s["venue"], []).append(s)
             t += step
+    # celý rozsah dne (i řádky bez volna): od nejdřívějšího do nejpozdějšího času ze všech hal
     day_slots = [s for s in slots if s["start"].startswith(day)]
     t0 = min([s["start"][11:] for s in day_slots] + [GRID_DAY_FROM])
     t1 = max([s["end"][11:] for s in day_slots] + [GRID_DAY_TO])
@@ -1031,7 +1020,7 @@ def _cell_html(lst, venue, tm):
     for s in sorted(lst, key=lambda s: _court_key(s["court"])):
         meta = f'{s["start"][11:]}–{s["end"][11:]}'
         if s.get("price"):
-            meta += f' · {s["price"]} Kč/{s.get("unit", s["block"])} min'
+            meta += f' · {s["price"]} Kč/{s["block"]} min'
         if not s["free"]:
             meta += f' · od {s["opens"]}'
         items.append(f'<a class="court{"" if s["free"] else " dim"}" href="{htmlmod.escape(s["link"])}" '
@@ -1093,7 +1082,7 @@ def render_list(slots, day, show_later, show_all):
         if s["free"] is True:   cls, txt = "st-free", "volno"
         elif s["free"] is None: cls, txt = "st-later", f'od {s["opens"]}'
         else:                   cls, txt = "st-busy", "obsazeno"
-        price = f'{s["price"]} Kč / {s.get("unit", s.get("block", 30))} min' if s.get("price") else ""
+        price = f'{s["price"]} Kč / {s.get("block", 30)} min' if s.get("price") else ""
         rows.append(f'<a class="row" href="{htmlmod.escape(s["link"])}" target=_blank rel=noopener>'
                     f'<span class=rt>{s["start"][11:]}–{s["end"][11:]}</span>'
                     f'<span class=rv>{htmlmod.escape(s["venue"])}<small>{htmlmod.escape(s["court"])}</small></span>'
@@ -1250,8 +1239,9 @@ def _errs_html(errs):
             + "".join(f"<div>{htmlmod.escape(e)}</div>" for e in errs) + "</details>")
 
 def _max_days():
-    return max([DAYS_AHEAD, XARENA["days_ahead"] + 1, MEMBERZONE["days_ahead"] + 1, FIT4ALL["days_ahead"] + 1]
-               + [c["days_ahead"] + 1 for c in CLUBSPIRE]
+    return max([DAYS_AHEAD, VIKTORIA["days_ahead"] + 1, MEMBERZONE["days_ahead"] + 1,
+                FIT4ALL["days_ahead"] + 1]
+               + [b.get("days_ahead", DAYS_AHEAD) + 1 for b in BIZZY]
                + [s.get("days_ahead", DAYS_AHEAD) + 1 for s in SPORTOVISTE])
 
 class H(BaseHTTPRequestHandler):
@@ -1302,44 +1292,8 @@ class H(BaseHTTPRequestHandler):
 
 class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
-    # Windows: s SO_REUSEADDR by nový server "sdílel" port se starým, ještě běžícím
-    # procesem a prohlížeč by dál dostával starou verzi. Proto port obsadit výhradně.
-    allow_reuse_address = os.name != "nt"
-
-    def server_bind(self):
-        import socket
-        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
 
 # ---------------------------------------------------------------- EXPORT (statická PWA pro mobil)
-def make_icons(out_dir, src_path="icon.png"):
-    """
-    Ikony aplikace z icon.png (pokud je vedle skriptu):
-      icon-192/512.png          – běžné (purpose "any")
-      icon-maskable-192/512.png – pro Android/MIUI: symbol zmenšený do bezpečné zóny,
-                                  pozadí až do krajů -> launcher ji ořízne do svého tvaru bez černých rohů
-      favicon.png               – záložka prohlížeče
-    Vrací True, pokud se použil icon.png.
-    """
-    try:
-        from PIL import Image
-    except ImportError:
-        return False
-    if not os.path.exists(src_path):
-        return False
-    src = Image.open(src_path).convert("RGB")
-    bg = src.getpixel((2, 2))                       # barva pozadí z rohu obrázku
-    for s in (192, 512):
-        src.resize((s, s), Image.LANCZOS).save(os.path.join(out_dir, f"icon-{s}.png"))
-        canvas = Image.new("RGB", (s, s), bg)
-        inner = int(s * 0.72)                       # bezpečná zóna maskable ikony = 80 % (kruh)
-        off = (s - inner) // 2
-        canvas.paste(src.resize((inner, inner), Image.LANCZOS), (off, off))
-        canvas.save(os.path.join(out_dir, f"icon-maskable-{s}.png"))
-    src.resize((48, 48), Image.LANCZOS).save(os.path.join(out_dir, "favicon.png"))
-    return True
-
 def _icon_png(path, size):
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -1380,8 +1334,8 @@ document.addEventListener('DOMContentLoaded',function(){
 </script>"""
 
 EXPORT_SW = """
-const C='badminton-v5';
-self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png','icon-maskable-192.png','icon-maskable-512.png'])))});
+const C='badminton-v3';
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'])))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
   e.respondWith(fetch(e.request).then(r=>{const k=r.clone();caches.open(C).then(c=>c.put(e.request,k));return r})
@@ -1407,8 +1361,7 @@ def export_site(out_dir):
     head = ('<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
             '<meta name=apple-mobile-web-app-title content="Badminton">'
-            '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon-maskable-192.png">'
-            '<link rel=icon type=image/png href="favicon.png">')
+            '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon-192.png">')
     html = PAGE % {"head": head, "css": css, "theme": THEME_JS, "status": f"Aktualizováno {upd}",
                    "button": '<a class="btn ghost" href="#" onclick="location.reload();return false">🔄</a>',
                    "days": "".join(tabs),
@@ -1416,20 +1369,15 @@ def export_site(out_dir):
                           'Ukázat i neotevřené rezervace</a></div>',
                    "body": "".join(days), "errs": _errs_html(errs), "script": EXPORT_JS}
     open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8").write(html)
-    custom = make_icons(out_dir)
-    if not custom:
-        for s in (192, 512):
-            _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
-            _icon_png(os.path.join(out_dir, f"icon-maskable-{s}.png"), s)
-    json.dump({"id": "./", "name": "Badminton Brno – volné kurty", "short_name": "Badminton",
-               "start_url": "./", "scope": "./", "display": "standalone",
-               "background_color": "#16a34a", "theme_color": "#16a34a",
-               "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
-                         {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
-                         {"src": "icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
-                         {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}]},
+    json.dump({"name": "Badminton Brno – volné kurty", "short_name": "Badminton",
+               "start_url": "./", "display": "standalone", "background_color": "#0f1418",
+               "theme_color": "#16a34a",
+               "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
+                         {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}]},
               open(os.path.join(out_dir, "manifest.webmanifest"), "w", encoding="utf-8"), ensure_ascii=False)
     open(os.path.join(out_dir, "sw.js"), "w", encoding="utf-8").write(EXPORT_SW)
+    for s in (192, 512):
+        _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
     return len(slots), errs
 
@@ -1438,31 +1386,12 @@ def _parse_day(arg):
     return (dt.date.today() + dt.timedelta(days=int(arg[1:])) if arg.startswith("+")
             else dt.datetime.strptime(arg, "%d.%m.%Y").date())
 
-def _dump_clubspire(cfg, d, fname):
-    c = ClubspireClient(cfg)
-    try:
-        html = c.fetch(d)
-    except Exception as e:
-        print(f"Chyba: {_short(e)}")
-        if c.first_html:
-            open(fname.replace(".html", "_page.html"), "w", encoding="utf-8").write(c.first_html)
-            print(f"Úvodní stránka uložena: {fname.replace('.html', '_page.html')}")
-        return
-    open(fname, "w", encoding="utf-8").write(html)
-    open(fname.replace(".html", "_page.html"), "w", encoding="utf-8").write(c.first_html)
-    sl = parse_clubspire(html, dt.datetime(2000, 1, 1), cfg.get("block"))
-    print(f"Sporty: {', '.join(f'{k}={v}' for k, v in sorted(c.sports.items())) or '(nezjištěno)'}")
-    print(f"Použit sport index {c.index} z {c.count}; CSRF: {bool(c.csrf)}")
-    print(f"Bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}, kurty: "
-          f"{', '.join(sorted({s['court'] for s in sl}, key=_court_key)) or '–'}")
-    print(f"Uloženo: {fname}")
-
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--dump", action="store_true")
     ap.add_argument("--dump-xarena", nargs="?", const="+1", default=None)
+    ap.add_argument("--dump-lisen", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-viktoria", nargs="?", const="+1", default=None)
-    ap.add_argument("--dump-kuklenska", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-memberzone", nargs="?", const="+2", default=None)
     ap.add_argument("--dump-sprint", action="store_true")
     ap.add_argument("--dump-fit4all", nargs="?", const="+1", default=None)
@@ -1475,18 +1404,10 @@ if __name__ == "__main__":
         n, errs = export_site(a.export)
         print(f"Export hotov: {a.export}/index.html ({n} slotů, {len(errs)} chyb)")
         for e in errs: print("CHYBA:", e)
-    elif a.dump_kuklenska:
-        _dump_clubspire(next(c for c in CLUBSPIRE if c["name"] == "Kuklenská"),
-                        _parse_day(a.dump_kuklenska), "kuklenska_dump.html")
-    elif a.dump_viktoria:
-        _dump_clubspire(VIKTORIA, _parse_day(a.dump_viktoria), "viktoria_dump.html")
     elif a.dump_fit4all:
         d = _parse_day(a.dump_fit4all)
         fc = Fit4AllClient()
-        try:
-            html = fc.fetch(d)
-        except Exception as e:
-            raise SystemExit(f"Chyba: {_short(e)}")
+        html = fc.fetch(d)
         open("fit4all_dump.html", "w", encoding="utf-8").write(html)
         sl = parse_fit4all(html, dt.datetime(2000, 1, 1))
         print(f"Staženo {fc.day_url(d)}; bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}")
@@ -1512,16 +1433,28 @@ if __name__ == "__main__":
         open("memberzone_dump.html", "w", encoding="utf-8").write(html)
         sl = parse_memberzone(html, dt.datetime(2000, 1, 1), d) if html else []
         print(f"Zobrazený den {mz.shown_date(html) if html else '–'}; bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}")
-    elif a.dump_xarena:
-        d = _parse_day(a.dump_xarena)
-        x = XarenaClient()
+    elif a.dump_viktoria:
+        d = _parse_day(a.dump_viktoria)
+        vk = ViktoriaClient()
+        try:
+            html = vk.fetch(d)
+        except Exception as e:
+            raise SystemExit(f"Chyba: {_short(e)}")
+        open("viktoria_dump.html", "w", encoding="utf-8").write(html)
+        print(f"CSRF nalezen: {bool(vk.csrf)}; bloků: {len(parse_viktoria(html, dt.datetime(2000, 1, 1)))}")
+    elif a.dump_xarena or a.dump_lisen:
+        idx = 0 if a.dump_xarena else 1
+        arg = a.dump_xarena or a.dump_lisen
+        fname = "xarena_dump.html" if a.dump_xarena else "lisen_dump.html"
+        d = _parse_day(arg)
+        x = BizzyClient(BIZZY[idx])
         try:
             _, html = x.fetch(d)
         except RuntimeError as e:
             print("POZOR:", e); html = x.last_html
-        open("xarena_dump.html", "w", encoding="utf-8").write(html)
+        open(fname, "w", encoding="utf-8").write(html)
         n = len(parse_xarena(html, dt.datetime(2000, 1, 1), d)) if html else 0
-        print(f"Rozvrh v odpovědi: {x._has_schedule(html)}, bloků: {n}")
+        print(f"Rozvrh v odpovědi ({BIZZY[idx]['name']}): {x._has_schedule(html)}, bloků: {n}")
     elif a.dump:
         v = VENUES[0]; rid, (court, slug) = next(iter(v["resources"].items()))
         data = ReenioClient(v, slug).term_list(rid, dt.date.today().isoformat())
@@ -1541,8 +1474,7 @@ if __name__ == "__main__":
             try:
                 srv = Server((a.host, port), H); break
             except OSError as ex:
-                print(f"Port {port} je obsazený ({ex.__class__.__name__}) – nejspíš běží starší verze, "
-                      f"zkouším další port…")
+                print(f"Port {port} nelze použít ({ex.__class__.__name__}), zkouším další…")
         if srv is None:
             raise SystemExit("Nepodařilo se otevřít žádný port.")
         threading.Thread(target=refresher, daemon=True).start()
