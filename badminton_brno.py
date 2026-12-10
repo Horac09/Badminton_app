@@ -4,19 +4,22 @@ Volné kurty - přehled volných sportovišť (více měst a sportů)
   * TJ Tesla (Reenio)
   * Xarena Slatina (Bizzy / e-rezervace.cz)
   * Badminton Líšeň (Bizzy / e-rezervace.cz)
-  * Centrum Viktoria (Clubspire timeline – Badminton, Squash, Tenis)
+  * Badminton Jehnice (Bizzy / e-rezervace.cz)
+  * Centrum Viktoria (Clubspire timeline – Badminton, Squash, Beach)
   * Kuklenská (Clubspire timeline)
-  * Ivanovice (Memberzone – rozpis)
+  * Ivanovice (Memberzone – rozpis: Badminton, Stolní tenis)
   * Hala Sprint (Memberzone – Sportoviste.aspx)
   * Fit4All (online-rezervace?date=…&activity=…)
+  * Club Classic (rezervace.clubclassic.cz/index.php?page=day_overview&id=…&date=…)
 
 Spuštění:
     pip install requests tzdata
     python badminton_brno.py                             # lokální web (http://localhost:8765)
     python badminton_brno.py --host 0.0.0.0              # web dostupný i z mobilu na stejné Wi-Fi
     python badminton_brno.py --cli                       # výpis volných slotů do konzole
-    python badminton_brno.py --cli --city brno --sport squash
+    python badminton_brno.py --cli --city brno --sport badminton
     python badminton_brno.py --export site               # statický web pro GitHub Pages (github.io)
+    python badminton_brno.py --dump-jehnice +1           # test stažení Badminton Jehnice
 """
 import argparse, json, os, re, threading, time, html as htmlmod, datetime as dt
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -29,7 +32,7 @@ import requests
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/horac09"  # prázdné "" = tlačítko se skryje
 
 REFRESH_MIN = 15              # obnova dat na pozadí (min)
-NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypnuto)
+NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypít)
 MANUAL_COOLDOWN_SEC = 60      # minimální rozestup mezi ručním kliknutím na Obnovit
 DAYS_AHEAD = 14               # kolik dní dopředu načítat (výchozí)
 MAX_WORKERS = 8               # max. souběžných vláken napříč různými servery (1 doména = vždy max 1 spojení)
@@ -103,6 +106,19 @@ BIZZY = [
         "maps": "https://maps.app.goo.gl/P7ACjNErnbhzUGvd9",
         "url": "https://badmintonlisen.e-rezervace.cz/Branch/pages/Schedule.faces",
         "service_id": "41439",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.25,
+        "enabled": True,
+        "cookie": "",
+    },
+    {
+        "city": "brno",
+        "sport": "badminton",
+        "name": "Badminton Jehnice",
+        "maps": "https://maps.app.goo.gl/jueqXMfZ6cvVLUox9",
+        "url": "https://badminton-jehnice.e-rezervace.cz/Branch/pages/Schedule.faces",
+        "service_id": "40001",
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.25,
@@ -191,6 +207,19 @@ MEMBERZONE = [
     },
     {
         "city": "brno",
+        "sport": "pingpong",
+        "name": "Ivanovice",
+        "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
+        "url": "https://memberzone.cz/ivanovice/",
+        "sport_name": "Stolní tenis",
+        "sport_type_id": "20",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.25,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
         "sport": "squash",
         "name": "Ivanovice",
         "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
@@ -255,7 +284,64 @@ FIT4ALL = [
     },
 ]
 
-_ALL_CFG = [c for c in (VENUES + BIZZY + CLUBSPIRE + MEMBERZONE + SPORTOVISTE + FIT4ALL) if c.get("enabled", True)]
+# --- Club Classic (rezervace.clubclassic.cz/index.php?page=day_overview&id=...&date=YYYY-MM-DD)
+CLUBCLASSIC = [
+    {
+        "city": "brno",
+        "sport": "badminton",
+        "name": "Club Classic",
+        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "url": "https://rezervace.clubclassic.cz/index.php",
+        "activity_id": "29",          # zima 29 / léto 22 (client umí přepnout automaticky dle menu)
+        "sport_label": "Badminton",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.2,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "tenis",
+        "name": "Club Classic",
+        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "url": "https://rezervace.clubclassic.cz/index.php",
+        "activity_id": "28",          # zima 28 / léto 24
+        "sport_label": "Tenis",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.2,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "pingpong",
+        "name": "Club Classic",
+        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "url": "https://rezervace.clubclassic.cz/index.php",
+        "activity_id": "31",          # zima 31 / léto 20
+        "sport_label": "Ping pong",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.2,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "padel",
+        "name": "Club Classic",
+        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "url": "https://rezervace.clubclassic.cz/index.php",
+        "activity_id": "33",          # zima 33 / léto 26
+        "sport_label": "Paddle tenis",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.2,
+        "enabled": True,
+    },
+]
+
+_ALL_CFG = [c for c in (VENUES + BIZZY + CLUBSPIRE + MEMBERZONE + SPORTOVISTE + FIT4ALL + CLUBCLASSIC)
+            if c.get("enabled", True)]
 
 def venues_for(city, sport):
     seen, out = set(), []
@@ -691,19 +777,45 @@ class MemberzoneClient:
 
     @staticmethod
     def _sport_button(html, sport):
+        want = re.sub(r"\s+", " ", (sport or "")).strip().lower()
+        found_vals = []
         for tag in _RE_INPUT.findall(html):
-            if 'type="submit"' in tag and f'value="{sport}"' in tag:
-                return re.search(r'name="([^"]+)"', tag).group(1)
-        return None
+            if not re.search(r'\btype=["\']?submit\b', tag, re.I):
+                continue
+            nm = re.search(r'\bname=["\']([^"\']+)["\']', tag)
+            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', tag)
+            if not (nm and vm):
+                continue
+            raw_val = htmlmod.unescape(vm.group(1))
+            norm_val = re.sub(r"\s+", " ", raw_val).strip().lower()
+            found_vals.append(raw_val)
+            if norm_val == want:
+                return nm.group(1), raw_val, found_vals
+        for tag in _RE_INPUT.findall(html):
+            if not re.search(r'\btype=["\']?submit\b', tag, re.I):
+                continue
+            nm = re.search(r'\bname=["\']([^"\']+)["\']', tag)
+            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', tag)
+            if not (nm and vm):
+                continue
+            raw_val = htmlmod.unescape(vm.group(1))
+            if want and want in re.sub(r"\s+", " ", raw_val).strip().lower():
+                return nm.group(1), raw_val, found_vals
+        return None, None, found_vals
 
     def _init_session(self):
         r = self.s.get(self.c["url"], timeout=(8, 25))
         r.raise_for_status()
         self.first_html = self.html = r.text
-        btn = self._sport_button(r.text, self.c["sport_name"])
-        if not btn:
-            raise RuntimeError(f"sport „{self.c['sport_name']}“ nebyl na stránce nalezen")
-        self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", btn: self.c["sport_name"]})
+        btn, val, found = self._sport_button(r.text, self.c["sport_name"])
+        tid = str(self.c.get("sport_type_id") or "")
+        if btn:
+            self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", btn: val})
+        elif tid and "ID_TYP_SPORTOVISTE" in form_fields(r.text):
+            self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", "ID_TYP_SPORTOVISTE": tid})
+        else:
+            raise RuntimeError(f"sport „{self.c['sport_name']}“ nebyl na stránce nalezen "
+                               f"(tlačítka: {', '.join(found) or 'žádná'})")
         self.sport_html = self.html
 
     @staticmethod
@@ -843,6 +955,60 @@ class Fit4AllClient:
             title = re.search(r"<title>\s*(.*?)\s*</title>", r.text, re.S | re.I)
             raise RuntimeError(f"stránka bez rozvrhu (HTTP {r.status_code}, {len(r.text)} znaků, "
                                f"titulek: {title.group(1)[:80] if title else '–'}, adresa: {r.url})")
+        return r.text
+
+# ---------------------------------------------------------------- ADAPTÉR CLUB CLASSIC
+class ClubClassicClient:
+    _resolved_ids = {}
+
+    def __init__(self, cfg=None):
+        self.c = cfg or CLUBCLASSIC[0]
+        key = (self.c["url"], self.c.get("sport_label", ""))
+        self.activity_id = self._resolved_ids.get(key) or str(self.c["activity_id"])
+        self._checked_menu = False
+        self.s = requests.Session()
+        self.s.headers.update({
+            "user-agent": UA,
+            "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "accept-language": "cs,en-US;q=0.9,en;q=0.8",
+            "referer": f'{self.c["url"]}?page=day_overview&id={self.activity_id}',
+        })
+
+    def day_url(self, date):
+        return f'{self.c["url"]}?page=day_overview&id={self.activity_id}&date={date.isoformat()}'
+
+    def _sync_season_id(self, html):
+        label = (self.c.get("sport_label") or "").strip().lower()
+        if not label or self._checked_menu:
+            return False
+        self._checked_menu = True
+        menu = re.search(r'<div id="page-menu">(.*?)</div>', html, re.S | re.I)
+        if not menu:
+            return False
+        items = re.findall(r'page=day_overview(?:&amp;|&)id=(\d+)[^>]*>.*?<span[^>]*>([^<]+)</span>',
+                           menu.group(1), re.S | re.I)
+        for sid, name in items:
+            if label in htmlmod.unescape(name).strip().lower():
+                if sid != self.activity_id:
+                    self.activity_id = sid
+                    self._resolved_ids[(self.c["url"], self.c.get("sport_label", ""))] = sid
+                    return True
+                return False
+        return False
+
+    def fetch(self, date):
+        url = self.day_url(date)
+        r = self.s.get(url, timeout=TIMEOUT)
+        r.raise_for_status()
+        if self._sync_season_id(r.text):
+            url = self.day_url(date)
+            r = self.s.get(url, timeout=TIMEOUT)
+            r.raise_for_status()
+        self.s.headers["referer"] = url
+        if "denni-prehled" not in r.text and "<table" not in r.text.lower():
+            title = re.search(r"<title>\s*(.*?)\s*</title>", r.text, re.S | re.I)
+            raise RuntimeError(f"stránka bez tabulky rozvrhu (HTTP {r.status_code}, {len(r.text)} znaků, "
+                               f"titulek: {title.group(1)[:80] if title else '–'})")
         return r.text
 
 # ---------------------------------------------------------------- POMOCNÉ & PŘEKLADY (CZ / EN)
@@ -1088,6 +1254,160 @@ def parse_fit4all(html, now=None):
                     "free": "court-cell-free" in cls, "opens": None, "price": None, "block": 30})
     return out
 
+# ---------------------------------------------------------------- PARSER Club Classic (day_overview)
+_CC_MAIN_TBL = re.compile(r'<table\b[^>]*class=["\'][^"\']*\bdenni-prehled\b[^"\']*["\'][^>]*>(.*?)</table>', re.S | re.I)
+_CC_TABLE = re.compile(r"<table\b[^>]*>(.*?)</table>", re.S | re.I)
+_CC_TR = re.compile(r"<tr\b[^>]*>(.*?)</tr>", re.S | re.I)
+_CC_CELL = re.compile(r"<(t[dh])\b([^>]*)>(.*?)</\1>", re.S | re.I)
+
+def _clean_txt(s):
+    return re.sub(r"\s+", " ", htmlmod.unescape(re.sub(r"<[^>]+>", " ", s or ""))).strip()
+
+def _cc_cell_status(attrs, inner):
+    cls_m = re.search(r'\bclass=["\']([^"\']*)["\']', attrs, re.I)
+    title_m = re.search(r'\btitle=["\']([^"\']*)["\']', attrs, re.I)
+    cls = cls_m.group(1).lower() if cls_m else ""
+    cls_tokens = set(cls.split())
+    title = htmlmod.unescape(title_m.group(1)).lower() if title_m else ""
+    txt = _clean_txt(inner)
+    pm = re.search(r"(\d{2,4})\s*(?:Kč|,-)", f"{title} {txt}", re.I)
+    price = int(pm.group(1)) if pm else None
+    if cls_tokens:
+        return ("volno" in cls_tokens or "free" in cls_tokens), price
+    check = f"{cls} {title} {txt.lower()}"
+    is_busy = any(w in check for w in (
+        "obsaz", "busy", "reserv", "rezerv", "booked", "occupied", "closed",
+        "zavren", "zavřen", "disabled", "nedostup", "turnaj", "trening",
+        "trénink", "blok", "full", "past", "minul", "permanent", "pernament",
+        "nahrada", "náhrada", "student", "firma", "nelze",
+    ))
+    has_action = bool(re.search(r"<a\b[^>]*href=|onclick=", inner + " " + attrs, re.I))
+    is_free_word = any(w in check for w in ("free", "voln", "avail", "can_book", "can-book", "open"))
+    return (not is_busy) and (has_action or is_free_word or txt == ""), price
+
+def parse_clubclassic(html, now=None, day=None):
+    if not html:
+        return []
+    now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
+    if day is None:
+        dp = re.search(r'id="datepicker"[^>]*value="(\d{1,2})\.(\d{1,2})\.(\d{4})"', html)
+        if dp:
+            day = dt.date(int(dp.group(3)), int(dp.group(2)), int(dp.group(1)))
+        else:
+            m = re.search(r"date=(\d{4}-\d\d-\d\d)", html)
+            if m:
+                day = dt.date.fromisoformat(m.group(1))
+    if day is None:
+        return []
+
+    clean = _RE_SCRIPT.sub("", html)
+    main = _CC_MAIN_TBL.search(clean)
+    if main:
+        best_rows = _CC_TR.findall(main.group(1))
+    else:
+        best_rows, best_score = [], 0
+        for tbl in _CC_TABLE.findall(clean):
+            rows = _CC_TR.findall(tbl)
+            score = sum(1 for r in rows if re.search(r"\b\d{1,2}:\d{2}\b", r))
+            if score > best_score:
+                best_score, best_rows = score, rows
+    if not best_rows:
+        return []
+
+    parsed_rows = [r for r in (_CC_CELL.findall(tr) for tr in best_rows) if r]
+    if not parsed_rows:
+        return []
+
+    courts = []
+    time_rows = []
+    for cells in parsed_rows:
+        first_txt = _clean_txt(cells[0][2])
+        tm = re.match(r"^(\d{1,2}):(\d{2})(?:\s*[-–]\s*\d{1,2}:\d{2})?$", first_txt)
+        if tm:
+            time_rows.append((int(tm.group(1)), int(tm.group(2)), cells[1:]))
+        elif not time_rows and len(cells) >= 2:
+            cand = []
+            for _, attrs, inner in cells[1:]:
+                cs_m = re.search(r'\bcolspan=["\']?(\d+)', attrs, re.I)
+                cs = max(1, int(cs_m.group(1))) if cs_m else 1
+                lbl = _clean_txt(inner)
+                for k in range(cs):
+                    cand.append(f"{lbl} ({k + 1})" if (lbl and cs > 1) else lbl)
+            if any(cand):
+                courts = [c or f"Kurt {i + 1}" for i, c in enumerate(cand)]
+    if not time_rows:
+        return []
+    if not courts:
+        max_cols = max(len(c) for _, _, c in time_rows)
+        courts = [f"Kurt {i + 1}" for i in range(max_cols)]
+    courts = [re.sub(r"(?i)(?:badminton|tenis|squash|padel)\s+kurt\s*", "Kurt ", c).strip() for c in courts]
+
+    step_min = 30
+    if len(time_rows) >= 2:
+        diff = (time_rows[1][0] * 60 + time_rows[1][1]) - (time_rows[0][0] * 60 + time_rows[0][1])
+        if 0 < diff <= 120:
+            step_min = diff
+
+    span_left = [0] * len(courts)
+    span_state = [None] * len(courts)
+    out = []
+    for hh, mm, cells in time_rows:
+        b0 = dt.datetime.combine(day, dt.time(hh, mm))
+        col = 0
+        while col < len(courts) and span_left[col] > 0:
+            span_left[col] -= 1
+            if b0 >= now and span_state[col] is not None:
+                free, price = span_state[col]
+                out.append({
+                    "court": courts[col],
+                    "start": b0.strftime("%Y-%m-%d %H:%M"),
+                    "end": (b0 + dt.timedelta(minutes=step_min)).strftime("%Y-%m-%d %H:%M"),
+                    "free": free,
+                    "opens": None,
+                    "price": price,
+                    "block": step_min,
+                })
+            col += 1
+        for _, attrs, inner in cells:
+            while col < len(courts) and span_left[col] > 0:
+                span_left[col] -= 1
+                if b0 >= now and span_state[col] is not None:
+                    free, price = span_state[col]
+                    out.append({
+                        "court": courts[col],
+                        "start": b0.strftime("%Y-%m-%d %H:%M"),
+                        "end": (b0 + dt.timedelta(minutes=step_min)).strftime("%Y-%m-%d %H:%M"),
+                        "free": free,
+                        "opens": None,
+                        "price": price,
+                        "block": step_min,
+                    })
+                col += 1
+            if col >= len(courts):
+                break
+            rs_m = re.search(r'\browspan=["\']?(\d+)', attrs, re.I)
+            cs_m = re.search(r'\bcolspan=["\']?(\d+)', attrs, re.I)
+            rs = max(1, int(rs_m.group(1))) if rs_m else 1
+            cs = max(1, int(cs_m.group(1))) if cs_m else 1
+            free, price = _cc_cell_status(attrs, inner)
+            for k in range(cs):
+                if col + k < len(courts):
+                    if rs > 1:
+                        span_left[col + k] = rs - 1
+                        span_state[col + k] = (free, price)
+                    if b0 >= now:
+                        out.append({
+                            "court": courts[col + k],
+                            "start": b0.strftime("%Y-%m-%d %H:%M"),
+                            "end": (b0 + dt.timedelta(minutes=step_min)).strftime("%Y-%m-%d %H:%M"),
+                            "free": free,
+                            "opens": None,
+                            "price": price,
+                            "block": step_min,
+                        })
+            col += cs
+    return out
+
 # ---------------------------------------------------------------- NAČÍTÁNÍ
 STATE = {"results": {}, "updated": None, "errors": [], "done": 0, "total": 0, "loading": False}
 _lock = threading.Lock()
@@ -1248,6 +1568,27 @@ def _fit4all_task(cfg, days, idx=0):
         return view
     return (f'fit4all|{city}|{sport}|{idx}', run)
 
+def _clubclassic_task(cfg, days, idx=0):
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
+    def run():
+        with host_slot(cfg["url"], cfg.get("parallel", 1)):
+            pages, errs = fetch_days(
+                ("clubclassic", city, sport, cfg["name"], idx),
+                lambda: ClubClassicClient(cfg),
+                lambda c, d: (d, c.fetch(d)),
+                days,
+                f'{cfg["name"]} ({city}/{sport})',
+                cfg.get("delay", 0.2),
+            )
+        _report(errs)
+        cc = get_client(("clubclassic", city, sport, cfg["name"], 0), lambda: ClubClassicClient(cfg))
+        def view(now):
+            return [{**t, "city": city, "sport": sport, "venue": cfg["name"], "link": cc.day_url(d)}
+                    for d, html in pages for t in parse_clubclassic(html, now, d)]
+        return view
+    return (f'clubclassic|{city}|{sport}|{cfg["name"]}|{idx}', run)
+
 def build_tasks():
     tasks = []
     for v in VENUES:
@@ -1272,6 +1613,10 @@ def build_tasks():
         if cfg.get("enabled", True) and cfg.get("activity"):
             for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 2))):
                 tasks.append(_fit4all_task(cfg, ch, i))
+    for cfg in CLUBCLASSIC:
+        if cfg.get("enabled", True) and cfg.get("activity_id"):
+            for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 1))):
+                tasks.append(_clubclassic_task(cfg, ch, i))
     return tasks
 
 _collect_lock = threading.Lock()
@@ -2009,14 +2354,16 @@ if __name__ == "__main__":
     ap.add_argument("--dump", action="store_true")
     ap.add_argument("--dump-xarena", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-lisen", nargs="?", const="+1", default=None)
+    ap.add_argument("--dump-jehnice", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-viktoria", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-kuklenska", nargs="?", const="+1", default=None)
     ap.add_argument("--dump-memberzone", nargs="?", const="+2", default=None)
     ap.add_argument("--dump-sprint", action="store_true")
     ap.add_argument("--dump-fit4all", nargs="?", const="+1", default=None)
+    ap.add_argument("--dump-clubclassic", nargs="?", const="+1", default=None)
     ap.add_argument("--cli", action="store_true")
     ap.add_argument("--city", default=None, help="Filtr města pro --cli (např. brno, praha)")
-    ap.add_argument("--sport", default=None, help="Filtr sportu pro --cli (např. badminton, squash, tenis)")
+    ap.add_argument("--sport", default=None, help="Filtr sportu pro --cli (např. badminton, squash, tenis, pingpong)")
     ap.add_argument("--export", metavar="SLOZKA")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
@@ -2025,6 +2372,19 @@ if __name__ == "__main__":
         n, errs = export_site(a.export)
         print(f"Export hotov: {a.export}/index.html ({n} slotů, {len(errs)} chyb)")
         for e in errs: print("CHYBA:", e)
+    elif a.dump_clubclassic:
+        d = _parse_day(a.dump_clubclassic)
+        cc_cfg = next((c for c in CLUBCLASSIC if a.sport and c.get("sport") == a.sport), CLUBCLASSIC[0])
+        cc = ClubClassicClient(cc_cfg)
+        try:
+            html = cc.fetch(d)
+        except Exception as e:
+            raise SystemExit(f"Chyba: {_short(e)}")
+        open("clubclassic_dump.html", "w", encoding="utf-8").write(html)
+        sl = parse_clubclassic(html, dt.datetime(2000, 1, 1), d)
+        courts = sorted({s["court"] for s in sl}, key=_court_key)
+        print(f"Staženo {cc.day_url(d)}; bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}, "
+              f"kurty: {', '.join(courts) or '–'}")
     elif a.dump_fit4all:
         d = _parse_day(a.dump_fit4all)
         fc = Fit4AllClient(FIT4ALL[0])
@@ -2045,11 +2405,12 @@ if __name__ == "__main__":
             print(f"Stránka {i}: {len(sl)} volných 30min bloků, dny {ds[0] if ds else '–'} … {ds[-1] if ds else '–'}")
     elif a.dump_memberzone:
         d = _parse_day(a.dump_memberzone)
-        mz = MemberzoneClient(MEMBERZONE[0])
+        mz_cfg = next((c for c in MEMBERZONE if a.sport and c.get("sport") == a.sport), MEMBERZONE[0])
+        mz = MemberzoneClient(mz_cfg)
         html = ""
         try:
             html = mz.fetch(d)
-            print(f"OK – funkční varianta: {mz.variant}")
+            print(f"OK ({mz_cfg['sport_name']}) – funkční varianta: {mz.variant}")
         except Exception as e:
             print("POZOR:", e)
         if mz.last_error_html:
@@ -2062,10 +2423,10 @@ if __name__ == "__main__":
                         _parse_day(a.dump_kuklenska), "kuklenska_dump.html")
     elif a.dump_viktoria:
         _dump_clubspire(VIKTORIA, _parse_day(a.dump_viktoria), "viktoria_dump.html")
-    elif a.dump_xarena or a.dump_lisen:
-        idx = 0 if a.dump_xarena else 1
-        arg = a.dump_xarena or a.dump_lisen
-        fname = "xarena_dump.html" if a.dump_xarena else "lisen_dump.html"
+    elif a.dump_xarena or a.dump_lisen or a.dump_jehnice:
+        idx = 0 if a.dump_xarena else (1 if a.dump_lisen else 2)
+        arg = a.dump_xarena or a.dump_lisen or a.dump_jehnice
+        fname = "xarena_dump.html" if a.dump_xarena else ("lisen_dump.html" if a.dump_lisen else "jehnice_dump.html")
         d = _parse_day(arg)
         x = BizzyClient(BIZZY[idx])
         try:
