@@ -1141,7 +1141,7 @@ def _venue_head(v):
     maps = VENUE_MAPS.get(v)
     pin = (f'<a class=pin href="{htmlmod.escape(maps)}" target=_blank rel=noopener title="Otevřít v Google Mapách">'
            f'📍</a>') if maps else ""
-    return f'<th><div class=vh><span>{htmlmod.escape(v)}</span>{pin}</div></th>'
+    return f'<th data-venue="{htmlmod.escape(v)}"><div class=vh><span>{htmlmod.escape(v)}</span>{pin}</div></th>'
 
 def render_grid(slots, day, show_later):
     times, cells = build_grid(slots, day, show_later)
@@ -1176,9 +1176,9 @@ def render_grid(slots, day, show_later):
             cls, inner = _cell_html(cells.get(tm, {}).get(v, []), v, tm if sp == 1 else f"{tm}–{nxt(nxt(tm))}")
             rs = " rowspan=2" if sp == 2 else ""
             inner = f'<div class="blk {cls}{" hr" if sp == 2 else ""}">{inner}</div>' if inner else ""
-            tds.append(f'<td{rs}>{inner}</td>')
+            tds.append(f'<td data-venue="{htmlmod.escape(v)}"{rs}>{inner}</td>')
         rows.append(f'<tr data-t="{tm}"{" class=full" if full else ""}>' + "".join(tds) + "</tr>")
-    cols = "<colgroup><col class=ct>" + "<col>" * len(venues) + "</colgroup>"
+    cols = "<colgroup><col class=ct>" + "".join(f'<col data-venue="{htmlmod.escape(v)}">' for v in venues) + "</colgroup>"
     return f"<div class=gridwrap><table class=grid>{cols}{head}{''.join(rows)}</table></div>"
 
 def render_list(slots, day, show_later, show_all):
@@ -1191,7 +1191,7 @@ def render_list(slots, day, show_later, show_all):
         elif s["free"] is None: cls, txt = "st-later", f'od {s["opens"]}'
         else:                   cls, txt = "st-busy", "obsazeno"
         price = f'{s["price"]} Kč / {s.get("block", 30)} min' if s.get("price") else ""
-        rows.append(f'<a class="row" href="{htmlmod.escape(s["link"])}" target=_blank rel=noopener>'
+        rows.append(f'<a class="row" data-venue="{htmlmod.escape(s["venue"])}" href="{htmlmod.escape(s["link"])}" target=_blank rel=noopener>'
                     f'<span class=rt>{s["start"][11:]}–{s["end"][11:]}</span>'
                     f'<span class=rv>{htmlmod.escape(s["venue"])}<small>{htmlmod.escape(s["court"])}</small></span>'
                     f'<span class=rp>{price}</span><span class="st {cls}">{txt}</span></a>')
@@ -1238,6 +1238,11 @@ h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.01em;flex:1}
 .bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .bar a{font-size:13px;padding:5px 12px;border-radius:999px;background:var(--card);box-shadow:var(--shadow);text-decoration:none}
 .bar a.on{background:var(--accent);color:var(--accent-ink)}
+.vbar{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}
+.vbtn{font:inherit;font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);
+  background:var(--card);color:var(--muted);cursor:pointer;opacity:.65}
+.vbtn.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600;opacity:1}
+.vbtn.vreset{background:transparent;border-style:dashed;color:var(--text);opacity:1}
 .legend{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:12px;margin-top:8px;flex-wrap:wrap}
 .legend i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:4px}
 main{padding:12px 16px 20px}
@@ -1301,13 +1306,48 @@ details[open] .courts{display:flex;flex-direction:column;position:fixed;z-index:
 }
 """
 
-THEME_JS = """<script>
-(function(){var t=localStorage.getItem('theme')||'system';if(t!=='system')document.documentElement.dataset.theme=t;})();
+THEME_JS = """<style id="venue-filter-style"></style><script>
+function getHiddenVenues(){
+  try{return JSON.parse(localStorage.getItem('hidden_venues')||'[]');}catch(e){return [];}
+}
+function applyVenues(){
+  var hidden=getHiddenVenues();
+  var st=document.getElementById('venue-filter-style');
+  if(st){
+    st.textContent=hidden.map(function(v){
+      var esc=(window.CSS&&CSS.escape)?CSS.escape(v):v.replace(/"/g,'\\"');
+      return 'table.grid [data-venue="'+esc+'"],.list [data-venue="'+esc+'"]{display:none!important}';
+    }).join('');
+  }
+  var btns=document.querySelectorAll('.vbar .vbtn[data-venue]');
+  btns.forEach(function(b){b.classList.toggle('on',hidden.indexOf(b.dataset.venue)===-1);});
+  var rst=document.getElementById('vreset');
+  if(rst) rst.hidden=hidden.length===0;
+  var msg=document.getElementById('all-hidden-msg');
+  if(msg) msg.hidden=!(btns.length>0&&hidden.length>=btns.length);
+  setHH();
+}
+function toggleVenue(v){
+  var hidden=getHiddenVenues();
+  var i=hidden.indexOf(v);
+  if(i===-1) hidden.push(v); else hidden.splice(i,1);
+  localStorage.setItem('hidden_venues',JSON.stringify(hidden));
+  applyVenues();
+}
+function resetVenues(){
+  localStorage.removeItem('hidden_venues');
+  applyVenues();
+}
+(function(){
+  var t=localStorage.getItem('theme')||'system';
+  if(t!=='system')document.documentElement.dataset.theme=t;
+  applyVenues();
+})();
 function setTheme(t){localStorage.setItem('theme',t);
  if(t==='system')delete document.documentElement.dataset.theme;else document.documentElement.dataset.theme=t;
  document.querySelectorAll('.theme button').forEach(function(b){b.classList.toggle('on',b.dataset.t===t);});}
 function setHH(){var h=document.querySelector('header');if(h)document.documentElement.style.setProperty('--hh',h.offsetHeight+'px');}
-document.addEventListener('DOMContentLoaded',function(){setTheme(localStorage.getItem('theme')||'system');setHH();});
+document.addEventListener('DOMContentLoaded',function(){setTheme(localStorage.getItem('theme')||'system');applyVenues();setHH();});
 addEventListener('resize',setHH);addEventListener('load',setHH);
 document.addEventListener('click',function(e){
   document.querySelectorAll('details[open]').forEach(function(d){
@@ -1329,11 +1369,21 @@ PAGE = """<!doctype html><html lang=cs><meta charset=utf-8>
   <span class=theme><button data-t=light onclick="setTheme('light')">☀ Světlý</button><button data-t=dark onclick="setTheme('dark')">☾ Tmavý</button><button data-t=system class=on onclick="setTheme('system')">Systém</button></span></div>
   <div class=days>%(days)s</div>
   %(bar)s
+  %(venues)s
   <div class=legend><span><i style="background:var(--g1)"></i>1 kurt</span><span><i style="background:var(--g2)"></i>2 kurty</span>
   <span><i style="background:var(--g3)"></i>3 a více</span><span>číslo = počet volných kurtů · 📍 mapa</span></div>
 </header>
-<main>%(body)s%(errs)s</main>
+<main><div class=empty id=all-hidden-msg hidden>Všechny haly jsou skryté. Vyber alespoň jednu nahoře.</div>%(body)s%(errs)s</main>
 %(script)s</html>"""
+
+def _venues_bar():
+    btns = "".join(
+        f'<button type=button class="vbtn on" data-venue="{htmlmod.escape(v)}" '
+        f'onclick="toggleVenue(this.dataset.venue)">{htmlmod.escape(v)}</button>'
+        for v in VENUE_ORDER
+    )
+    reset = '<button type=button class="vbtn vreset" id=vreset hidden onclick="resetVenues()">Zobrazit vše</button>'
+    return f'<div class=vbar aria-label="Filtr hal">{btns}{reset}</div>'
 
 def _day_tab(d, sel, href, extra=""):
     we = " we" if d.weekday() >= 5 else ""
@@ -1393,8 +1443,8 @@ class H(BaseHTTPRequestHandler):
             button = f'<a class="btn{" warn" if errs else ""}" href="/refresh?{urlencode(params)}">🔄 Obnovit</a>'
         page = PAGE % {"head": '<meta http-equiv=refresh content=3>' if loading else "", "css": CSS,
                        "theme": THEME_JS, "status": status, "button": button, "days": days,
-                       "bar": f'<div class=bar>{"".join(bar)}</div>', "body": body,
-                       "errs": _errs_html(errs), "script": ""}
+                       "bar": f'<div class=bar>{"".join(bar)}</div>', "venues": _venues_bar(),
+                       "body": body, "errs": _errs_html(errs), "script": ""}
         self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers(); self.wfile.write(page.encode())
 
@@ -1442,7 +1492,7 @@ document.addEventListener('DOMContentLoaded',function(){
 </script>"""
 
 EXPORT_SW = """
-const C='badminton-v3';
+const C='badminton-v4';
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'])))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
@@ -1475,6 +1525,7 @@ def export_site(out_dir):
                    "days": "".join(tabs),
                    "bar": '<div class=bar><a href="#" onclick="toggleLater(this);return false">'
                           'Ukázat i neotevřené rezervace</a></div>',
+                   "venues": _venues_bar(),
                    "body": "".join(days), "errs": _errs_html(errs), "script": EXPORT_JS}
     open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8").write(html)
     json.dump({"name": "Badminton Brno – volné kurty", "short_name": "Badminton",
