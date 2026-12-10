@@ -21,7 +21,7 @@ Spuštění:
     python badminton_brno.py --export site               # statický web pro GitHub Pages (github.io)
     python badminton_brno.py --dump-memberzone +1 --sport pingpong
 """
-import argparse, json, os, re, threading, time, html as htmlmod, datetime as dt
+import argparse, json, os, re, subprocess, tempfile, threading, time, html as htmlmod, datetime as dt
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
@@ -298,7 +298,7 @@ CLUBCLASSIC = [
         "sport_label": "Badminton",
         "days_ahead": 14,
         "parallel": 1,
-        "delay": 0.2,
+        "delay": 1.0,
         "enabled": True,
     },
     {
@@ -311,7 +311,7 @@ CLUBCLASSIC = [
         "sport_label": "Tenis",
         "days_ahead": 14,
         "parallel": 1,
-        "delay": 0.2,
+        "delay": 1.0,
         "enabled": True,
     },
     {
@@ -324,7 +324,7 @@ CLUBCLASSIC = [
         "sport_label": "Ping pong",
         "days_ahead": 14,
         "parallel": 1,
-        "delay": 0.2,
+        "delay": 1.0,
         "enabled": True,
     },
     {
@@ -337,7 +337,7 @@ CLUBCLASSIC = [
         "sport_label": "Paddle tenis",
         "days_ahead": 14,
         "parallel": 1,
-        "delay": 0.2,
+        "delay": 1.0,
         "enabled": True,
     },
     {
@@ -350,7 +350,7 @@ CLUBCLASSIC = [
         "sport_label": "Beach volejbal",
         "days_ahead": 14,
         "parallel": 1,
-        "delay": 0.2,
+        "delay": 1.0,
         "enabled": False,
     },
 ]
@@ -371,7 +371,7 @@ def maps_for(city, sport):
             if c.get("city", "brno") == city and c.get("sport", "badminton") == sport}
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36")
+      "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
 
 _host_locks = {}
 _host_locks_guard = threading.Lock()
@@ -1084,6 +1084,7 @@ class ClubClassicClient:
                     "last_url": self.root_url,
                     "use_curl": False,
                     "cookie_file": None,
+                    "last_req_ts": 0.0,
                 }
                 self._shared_sessions[self.root_url] = st
             self._st = st
@@ -1091,8 +1092,17 @@ class ClubClassicClient:
     def day_url(self, date):
         return f'{self.c["url"]}?page=day_overview&id={self.activity_id}&date={date.isoformat()}'
 
+    def _pace(self):
+        delay = float(self.c.get("delay", 1.0))
+        if delay <= 0:
+            return
+        now = time.monotonic()
+        wait = delay - (now - self._st["last_req_ts"])
+        if wait > 0:
+            time.sleep(wait)
+        self._st["last_req_ts"] = time.monotonic()
+
     def _curl_get(self, url, referer=None):
-        import subprocess, tempfile
         try:
             from curl_cffi import requests as cffi_req
             r = cffi_req.get(
@@ -1138,6 +1148,7 @@ class ClubClassicClient:
         return int(code_str.strip() or 0), body, url
 
     def _raw_get(self, url, referer=None):
+        self._pace()
         if not self._st["use_curl"]:
             hdrs = {"sec-fetch-site": "same-origin" if referer else "none"}
             if referer:
@@ -1146,6 +1157,7 @@ class ClubClassicClient:
             if r.status_code != 403:
                 return r.status_code, r.text, r.url
             self._st["use_curl"] = True
+            self._pace()
         return self._curl_get(url, referer=referer)
 
     def _ensure_session(self):
@@ -1795,6 +1807,7 @@ def _clubclassic_task(cfg, days, idx=0):
     city = cfg.get("city", "brno")
     sport = cfg.get("sport", "badminton")
     def run():
+        # Prodlevu 1.0 s mezi požadavky řídí přímo ClubClassicClient._pace() napříč všemi sporty
         with host_slot(cfg["url"], cfg.get("parallel", 1)):
             pages, errs = fetch_days(
                 ("clubclassic", city, sport, cfg["name"], idx),
@@ -1802,7 +1815,7 @@ def _clubclassic_task(cfg, days, idx=0):
                 lambda c, d: (d, c.fetch(d)),
                 days,
                 f'{cfg["name"]} ({city}/{sport})',
-                cfg.get("delay", 0.2),
+                0.0,
             )
         _report(errs)
         cc = get_client(("clubclassic", city, sport, cfg["name"], 0), lambda: ClubClassicClient(cfg))
