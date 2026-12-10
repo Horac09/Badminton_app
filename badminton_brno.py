@@ -1900,12 +1900,14 @@ def _collect():
                      duration=round(time.time() - t0, 1))
 
 def current_slots(city=None, sport=None):
-    now = dt.datetime.now()
+    now = dt.datetime.now().replace(second=0, microsecond=0)
+    now_str = now.strftime("%Y-%m-%d %H:%M")
     with _lock:
         views = list(STATE["results"].values())
     slots = [
         s for view in views for s in view(now)
-        if (city is None or s.get("city", "brno") == city)
+        if s["start"] >= now_str
+        and (city is None or s.get("city", "brno") == city)
         and (sport is None or s.get("sport", "badminton") == sport)
     ]
     uniq = {(s.get("city", "brno"), s.get("sport", "badminton"), s["venue"], s["court"], s["start"], s["free"]): s
@@ -1923,6 +1925,8 @@ def refresher():
 # ---------------------------------------------------------------- MŘÍŽKA & SEZNAM
 def build_grid(slots, day, show_later):
     step = dt.timedelta(minutes=GRID_STEP_MIN)
+    now = dt.datetime.now().replace(second=0, microsecond=0)
+    today_iso = now.date().isoformat()
     cells = {}
     for s in slots:
         if not s["start"].startswith(day):
@@ -1931,14 +1935,23 @@ def build_grid(slots, day, show_later):
             continue
         t = dt.datetime.strptime(s["start"], "%Y-%m-%d %H:%M")
         end = dt.datetime.strptime(s["end"], "%Y-%m-%d %H:%M")
+        if day == today_iso and t < now:
+            continue
         while t < end:
             cells.setdefault(t.strftime("%H:%M"), {}).setdefault(s["venue"], []).append(s)
             t += step
-    day_slots = [s for s in slots if s["start"].startswith(day)]
+    if day < today_iso:
+        return [], {}
+    day_slots = [s for s in slots if s["start"].startswith(day)
+                 and (day != today_iso or s["start"][11:] >= now.strftime("%H:%M"))]
     t0 = min([s["start"][11:] for s in day_slots] + [GRID_DAY_FROM])
     t1 = max([s["end"][11:] for s in day_slots] + [GRID_DAY_TO])
     t = dt.datetime.strptime(t0, "%H:%M")
     t = t.replace(minute=(t.minute // GRID_STEP_MIN) * GRID_STEP_MIN)
+    if day == today_iso:
+        min_now = now.replace(minute=(now.minute // GRID_STEP_MIN) * GRID_STEP_MIN)
+        if min_now > t:
+            t = min_now
     end = dt.datetime.strptime(t1, "%H:%M")
     times = set(cells)
     while t < end:
@@ -2447,8 +2460,54 @@ function hidePast(){
   var now=new Date(),p=function(n){return String(n).padStart(2,'0');};
   var today=now.getFullYear()+'-'+p(now.getMonth()+1)+'-'+p(now.getDate());
   var hm=p(now.getHours())+':'+p(now.getMinutes());
-  document.querySelectorAll('.day[data-d="'+today+'"] tr[data-t]').forEach(function(r){if(r.dataset.t<hm) r.hidden=true;});
+  var prevHm=p(now.getHours())+':'+(now.getMinutes()>=30?'30':'00');
+
+  // 1. Skrýt v denní liště dny, které už skončily (např. předchozí den po půlnoci)
+  var firstValidDay='';
+  document.querySelectorAll('.days a[data-d]').forEach(function(a){
+    var pastDay=a.dataset.d<today;
+    a.hidden=pastDay;
+    if(!pastDay&&!firstValidDay) firstValidDay=a.dataset.d;
+  });
+  if(CUR_DAY&&CUR_DAY<today&&firstValidDay){
+    CUR_DAY=firstValidDay;
+    updateView();
+  }
+
+  // 2. Skrýt všechny uplynulé časy dneška (i druhou půlhodinu hodinového bloku)
+  document.querySelectorAll('.day[data-d="'+today+'"] tr[data-t]').forEach(function(r){
+    var t=r.dataset.t;
+    var hide=t<hm;
+    // Pokud je např. 19:35, skryje i řádek 19:30, pokud v něm nezačíná nový 30min blok
+    if(!hide&&t===prevHm&&t<hm) hide=true;
+    r.hidden=hide;
+  });
 }
+document.addEventListener('DOMContentLoaded',function(){
+  var defC=document.querySelector('.cities a').dataset.c;
+  var defS=document.querySelector('.sports a').dataset.s;
+  var defD=document.querySelector('.days a').dataset.d;
+  var c=localStorage.getItem('sel_city')||defC;
+  var s=localStorage.getItem('sel_sport')||defS;
+  var d=defD;
+  var h=location.hash.slice(1);
+  if(h){
+    var parts=h.split(':');
+    if(parts.length>=2&&document.getElementById('p-'+parts[0]+'-'+parts[1])){
+      c=parts[0]; s=parts[1];
+      if(parts[2]&&document.querySelector('.days a[data-d="'+parts[2]+'"]')) d=parts[2];
+    }else if(document.querySelector('.days a[data-d="'+parts[0]+'"]')){
+      d=parts[0];
+    }
+  }
+  if(!document.getElementById('p-'+c+'-'+s)){c=defC;s=defS;}
+  CUR_CITY=c; CUR_SPORT=s; CUR_DAY=d;
+  updateView();
+  hidePast();
+  setInterval(hidePast,30000);
+  document.addEventListener('visibilitychange',function(){if(!document.hidden) hidePast();});
+  if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+});
 document.addEventListener('DOMContentLoaded',function(){
   var defC=document.querySelector('.cities a').dataset.c;
   var defS=document.querySelector('.sports a').dataset.s;
