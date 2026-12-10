@@ -1,28 +1,22 @@
 #!/usr/bin/env python3
 """
-Badminton Brno - přehled volných kurtů (dlouhodobý šetrný režim)
+Volné kurty - přehled volných sportovišť (více měst a sportů)
   * TJ Tesla (Reenio)
   * Xarena Slatina (Bizzy / e-rezervace.cz)
   * Badminton Líšeň (Bizzy / e-rezervace.cz)
-  * Centrum Viktoria (Clubspire timeline)
+  * Centrum Viktoria (Clubspire timeline – Badminton, Squash, Tenis)
   * Kuklenská (Clubspire timeline)
   * Ivanovice (Memberzone – rozpis)
   * Hala Sprint (Memberzone – Sportoviste.aspx)
-  * Fit4All (online-rezervace?date=…&activity=6)
+  * Fit4All (online-rezervace?date=…&activity=…)
 
 Spuštění:
     pip install requests tzdata
-    python badminton_brno.py                             # web (http://localhost:8765)
+    python badminton_brno.py                             # lokální web (http://localhost:8765)
     python badminton_brno.py --host 0.0.0.0              # web dostupný i z mobilu na stejné Wi-Fi
     python badminton_brno.py --cli                       # výpis volných slotů do konzole
-    python badminton_brno.py --export site               # statický web pro mobil (GitHub Pages)
-    python badminton_brno.py --dump-xarena 25.11.2026    # ladění jednotlivých hal
-    python badminton_brno.py --dump-lisen 17.12.2026
-    python badminton_brno.py --dump-viktoria 25.11.2026
-    python badminton_brno.py --dump-kuklenska 25.11.2026
-    python badminton_brno.py --dump-memberzone 01.12.2026
-    python badminton_brno.py --dump-sprint
-    python badminton_brno.py --dump-fit4all 25.11.2026
+    python badminton_brno.py --cli --city brno --sport squash
+    python badminton_brno.py --export site               # statický web pro GitHub Pages (github.io)
 """
 import argparse, json, os, re, threading, time, html as htmlmod, datetime as dt
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -32,11 +26,13 @@ from urllib.parse import urlparse, parse_qs, urlencode
 import requests
 
 # ---------------------------------------------------------------- KONFIGURACE
+BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/horac09"  # prázdné "" = tlačítko se skryje
+
 REFRESH_MIN = 15              # obnova dat na pozadí (min)
 NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypnuto)
 MANUAL_COOLDOWN_SEC = 60      # minimální rozestup mezi ručním kliknutím na Obnovit
 DAYS_AHEAD = 14               # kolik dní dopředu načítat (výchozí)
-MAX_WORKERS = 8               # 1 vlákno na každou z 8 hal (běží napříč různými servery)
+MAX_WORKERS = 8               # max. souběžných vláken napříč různými servery (1 doména = vždy max 1 spojení)
 PER_HOST = 1                  # max. 1 souběžné spojení na jeden web
 TIMEOUT = (8, 22)             # (connect, read) timeout v sekundách
 RETRIES = 2                   # kolikrát zkusit den znovu při resetu spojení
@@ -45,15 +41,39 @@ GRID_STEP_MIN = 30            # řádek mřížky = 30 min
 GRID_DAY_FROM = "07:00"       # mřížka vždy ukáže aspoň tento rozsah (i bez volných termínů)
 GRID_DAY_TO = "22:00"
 
+# --- Nabídka měst v horní liště (první je výchozí)
+CITIES = [
+    {"id": "brno",       "cs": "Brno",             "en": "Brno"},
+    {"id": "praha",      "cs": "Praha",            "en": "Prague"},
+    {"id": "ostrava",    "cs": "Ostrava",          "en": "Ostrava"},
+    {"id": "plzen",      "cs": "Plzeň",            "en": "Pilsen"},
+    {"id": "olomouc",    "cs": "Olomouc",          "en": "Olomouc"},
+    {"id": "zlin",       "cs": "Zlín",             "en": "Zlín"},
+    {"id": "hradec",     "cs": "Hradec Králové",   "en": "Hradec Králové"},
+    {"id": "budejovice", "cs": "České Budějovice", "en": "České Budějovice"},
+]
+
+# --- Nabídka sportů v horní liště (první je výchozí)
+SPORTS = [
+    {"id": "badminton", "icon": "🏸", "cs": "Badminton",     "en": "Badminton"},
+    {"id": "squash",    "icon": "⚫", "cs": "Squash",        "en": "Squash"},
+    {"id": "tenis",     "icon": "🎾", "cs": "Tenis",         "en": "Tennis"},
+    {"id": "padel",     "icon": "🥎", "cs": "Padel",         "en": "Padel"},
+    {"id": "beach",     "icon": "🏐", "cs": "Beachvolejbal", "en": "Beach Volleyball"},
+    {"id": "pingpong",  "icon": "🏓", "cs": "Stolní tenis",  "en": "Table Tennis"},
+]
+
 # --- Reenio
 VENUES = [
     {
+        "city": "brno",
+        "sport": "badminton",
         "name": "TJ Tesla",
         "maps": "https://maps.app.goo.gl/5XapA5iQAs23Rf2D7",
         "base": "https://tjteslabrno.reenio.cz",
         "section": "/cs/view/lesna-f1/sportovni-hala-f290/badminton-f292",
         "delay": 0.2,
-        # ID kurtu (číslo za "-r" v URL) -> (název, poslední část URL kurtu)
+        "enabled": True,
         "resources": {
             105438: ("Badminton I", "badminton-i-sportovni-hala-badminton-hriste-i-r105438"),
             105439: ("Badminton II", "badminton-ii-sportovni-hala-badminton-hriste-ii-r105439"),
@@ -64,50 +84,89 @@ VENUES = [
 # --- Bizzy / e-rezervace.cz
 BIZZY = [
     {
+        "city": "brno",
+        "sport": "badminton",
         "name": "Xarena Slatina",
         "maps": "https://maps.app.goo.gl/ekHmvTmJoYa74KTz5",
         "url": "https://xarena.e-rezervace.cz/Branch/pages/Schedule.faces",
-        "service_id": "40106",        # výběr služby badminton
-        "days_ahead": 14,
-        "parallel": 1,                # 1 session + keep-alive šetří server i ViewState
-        "delay": 0.25,
-        "cookie": "",
-    },
-    {
-        "name": "Badminton Líšeň",
-        "maps": "https://maps.app.goo.gl/P7ACjNErnbhzUGvd9",
-        "url": "https://badmintonlisen.e-rezervace.cz/Branch/pages/Schedule.faces",
-        "service_id": "41439",        # výběr služby badminton
+        "service_id": "40106",
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.25,
+        "enabled": True,
+        "cookie": "",
+    },
+    {
+        "city": "brno",
+        "sport": "badminton",
+        "name": "Badminton Líšeň",
+        "maps": "https://maps.app.goo.gl/P7ACjNErnbhzUGvd9",
+        "url": "https://badmintonlisen.e-rezervace.cz/Branch/pages/Schedule.faces",
+        "service_id": "41439",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.25,
+        "enabled": True,
         "cookie": "",
     },
 ]
 
-# --- Clubspire timeline (Viktoria, Kuklenská, …)
+# --- Clubspire timeline (Viktoria, Kuklenská, a další kluby v ČR na *.clubspire.cz)
+#   sport_index = None -> zjistí se automaticky ze stránky podle "sport_name"
 CLUBSPIRE = [
     {
+        "city": "brno",
+        "sport": "badminton",
         "name": "Centrum Viktoria",
         "maps": "https://maps.app.goo.gl/JddTpoGSQcCJxsYu8",
         "base": "https://rezervace.centrumviktoria.cz:18443",
         "sport_name": "Badminton",
-        "sport_index": 1,             # tc[1].s=true = badminton
+        "sport_index": 1,
         "sport_count": 5,
         "days_ahead": 14,
-        "parallel": 1,                # 1 spojení + pauza, server pak spojení neshazuje
+        "parallel": 1,
         "delay": 0.75,
         "enabled": True,
     },
     {
+        "city": "brno",
+        "sport": "squash",
+        "name": "Centrum Viktoria",
+        "maps": "https://maps.app.goo.gl/JddTpoGSQcCJxsYu8",
+        "base": "https://rezervace.centrumviktoria.cz:18443",
+        "sport_name": "Squash",
+        "sport_index": 0,
+        "sport_count": 5,
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.75,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "beach",
+        "name": "Centrum Viktoria",
+        "maps": "https://maps.app.goo.gl/JddTpoGSQcCJxsYu8",
+        "base": "https://rezervace.centrumviktoria.cz:18443",
+        "sport_name": "Beach 1-5",
+        "sport_index": 2,
+        "sport_count": 5,
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.75,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "badminton",
         "name": "Kuklenská",
         "maps": "https://maps.app.goo.gl/bTSvdZsgowqxTm9M6",
         "base": "https://kuklenska.clubspire.cz",
         "sport_name": "Badminton",
-        "sport_index": 0,             # jediný sport tc[0]
+        "sport_index": 0,
         "sport_count": 1,
         "extra": {"check_all": "on"},
-        "block": 60,                  # hodinové sloupce (cena je uvedena za 15 min)
+        "block": 60,
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.75,
@@ -116,51 +175,107 @@ CLUBSPIRE = [
 ]
 VIKTORIA = CLUBSPIRE[0]
 
-# --- Memberzone rozpis (Ivanovice)
-MEMBERZONE = {
-    "name": "Ivanovice",
-    "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
-    "url": "https://memberzone.cz/ivanovice/",
-    "sport_name": "Badminton",
-    "days_ahead": 14,
-    "parallel": 1,                    # 1 ASP.NET session + ViewState
-    "delay": 0.25,
-}
+# --- Memberzone rozpis (Ivanovice, …)
+MEMBERZONE = [
+    {
+        "city": "brno",
+        "sport": "badminton",
+        "name": "Ivanovice",
+        "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
+        "url": "https://memberzone.cz/ivanovice/",
+        "sport_name": "Badminton",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.25,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "squash",
+        "name": "Ivanovice",
+        "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
+        "url": "https://memberzone.cz/ivanovice/",
+        "sport_name": "Squash",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.25,
+        "enabled": False,
+    },
+]
 
 # --- Memberzone Sportoviste.aspx (týdenní přehled volných začátků)
 SPORTOVISTE = [
     {
+        "city": "brno",
+        "sport": "badminton",
         "name": "Hala Sprint",
         "maps": "https://maps.app.goo.gl/NgLHT3WhJdYyYNEb8",
         "url": "https://memberzone.cz/sprint_tenis/Sportoviste.aspx?ID_Sportoviste=3&NAZEV=Badminton+hala",
         "days_ahead": 14,
         "delay": 0.25,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "tenis",
+        "name": "Hala Sprint",
+        "maps": "https://maps.app.goo.gl/NgLHT3WhJdYyYNEb8",
+        "url": "https://memberzone.cz/sprint_tenis/Sportoviste.aspx?ID_Sportoviste=1&NAZEV=Tenis+hala",
+        "days_ahead": 14,
+        "delay": 0.25,
+        "enabled": True,
     },
 ]
 
-# --- Fit4All (bezstavové GET stránky)
-FIT4ALL = {
-    "name": "Fit4All",
-    "maps": "https://maps.app.goo.gl/iT1ABDjMrc2Z9n3B6",
-    "url": "https://www.fit4all.cz/cs/online-rezervace",
-    "activity": "6",                  # badminton
-    "days_ahead": 14,
-    "enabled": True,
-    "parallel": 2,
-    "delay": 0.25,
-}
+# --- Fit4All (obyčejná stránka: /cs/online-rezervace?date=YYYY-MM-DD&activity=...)
+FIT4ALL = [
+    {
+        "city": "brno",
+        "sport": "badminton",
+        "name": "Fit4All",
+        "maps": "https://maps.app.goo.gl/iT1ABDjMrc2Z9n3B6",
+        "url": "https://www.fit4all.cz/cs/online-rezervace",
+        "activity": "6",
+        "days_ahead": 14,
+        "parallel": 2,
+        "delay": 0.25,
+        "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "tenis",
+        "name": "Fit4All",
+        "maps": "https://maps.app.goo.gl/iT1ABDjMrc2Z9n3B6",
+        "url": "https://www.fit4all.cz/cs/online-rezervace",
+        "activity": "7",
+        "days_ahead": 14,
+        "parallel": 2,
+        "delay": 0.25,
+        "enabled": True,
+    },
+]
 
-# pořadí sloupců v mřížce + odkazy na mapy
-_ALL_CFG = VENUES + BIZZY + CLUBSPIRE + [MEMBERZONE] + SPORTOVISTE + [FIT4ALL]
-VENUE_ORDER = [c["name"] for c in _ALL_CFG]
-VENUE_MAPS = {c["name"]: c.get("maps", "") for c in _ALL_CFG}
+_ALL_CFG = [c for c in (VENUES + BIZZY + CLUBSPIRE + MEMBERZONE + SPORTOVISTE + FIT4ALL) if c.get("enabled", True)]
+
+def venues_for(city, sport):
+    seen, out = set(), []
+    for c in _ALL_CFG:
+        if c.get("city", "brno") == city and c.get("sport", "badminton") == sport and c["name"] not in seen:
+            seen.add(c["name"])
+            out.append(c["name"])
+    return out
+
+def maps_for(city, sport):
+    return {c["name"]: c.get("maps", "") for c in _ALL_CFG
+            if c.get("city", "brno") == city and c.get("sport", "badminton") == sport}
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36")
 
 _host_locks = {}
 _host_locks_guard = threading.Lock()
-def host_slot(host, n=PER_HOST):
+def host_slot(url_or_host, n=PER_HOST):
+    host = urlparse(url_or_host).hostname or url_or_host
     with _host_locks_guard:
         return _host_locks.setdefault(host, threading.BoundedSemaphore(n))
 
@@ -300,9 +415,8 @@ class ReenioClient:
         r.raise_for_status()
         return r.json()
 
-# ---------------------------------------------------------------- ADAPTÉR BIZZY / E-REZERVACE (Xarena, Líšeň, …)
+# ---------------------------------------------------------------- ADAPTÉR BIZZY / E-REZERVACE
 class BizzyClient:
-    # (submit_id, day_offset): offset=0 = přímý výběr data v kalendáři; offset=-1 = tlačítko "+1 den"
     DEFAULT_MODES = [
         ("scheduleNavigForm:j_id209", 0),
         ("scheduleNavigForm:j_id200", -1),
@@ -372,7 +486,6 @@ class BizzyClient:
         self._learn_from_html(r.text)
 
     def _take_initial_for(self, date):
-        """Pokud úvodní GET už obsahuje rozvrh pro požadovaný den i sport, ušetří POST."""
         if (self.first_html and self.initial_service_ok
                 and self._returned_date(self.first_html) == date
                 and self._has_schedule(self.first_html)):
@@ -446,17 +559,27 @@ class BizzyClient:
                 tried.append(f"{sid.split(':')[1]}({offset:+d}){'+nová session' if fresh else ''} -> {info}")
         raise RuntimeError(f'{self.c["name"]} nevrátila den {date:%d.%m.%Y} (zkoušeno: {"; ".join(tried)})')
 
-# ---------------------------------------------------------------- ADAPTÉR CLUBSPIRE (Viktoria, Kuklenská)
+# ---------------------------------------------------------------- ADAPTÉR CLUBSPIRE (Viktoria, Kuklenská, …)
 class ClubspireClient:
     _cache = {}
 
     def __init__(self, cfg=VIKTORIA):
         self.c = cfg
         cached = self._cache.get(cfg["base"])
-        self.index = cfg.get("sport_index") if cfg.get("sport_index") is not None else (cached[0] if cached else None)
-        self.count = cfg.get("sport_count") if cfg.get("sport_count") is not None else (cached[1] if cached else None)
-        self.sports = dict(cached[2]) if cached else {}
+        self.count = cfg.get("sport_count") if cfg.get("sport_count") is not None else (cached["count"] if cached else None)
+        self.sports = dict(cached["sports"]) if cached else {}
+        self.index = cfg.get("sport_index")
+        if self.index is None and self.sports:
+            self.index = self._match_sport(self.sports, cfg.get("sport_name"))
         self._new_session()
+
+    @staticmethod
+    def _match_sport(sports, sport_name):
+        want = (sport_name or "badminton").lower()
+        for i, label in sorted(sports.items()):
+            if want in label.lower():
+                return i
+        return None
 
     def _new_session(self):
         self.s = requests.Session()
@@ -485,14 +608,10 @@ class ClubspireClient:
                 txt = re.sub(r"<[^>]+>|\s+", " ", html[p:end])
                 txt = re.sub(r'^.*?>', "", txt).strip()
                 self.sports[i] = txt[:60]
+        if self.sports:
+            self._cache[self.c["base"]] = {"count": self.count, "sports": dict(self.sports)}
         if self.index is None:
-            want = (self.c.get("sport_name") or "badminton").lower()
-            for i, label in sorted(self.sports.items()):
-                if want in label.lower():
-                    self.index = i
-                    break
-        if self.index is not None:
-            self._cache[self.c["base"]] = (self.index, self.count, dict(self.sports))
+            self.index = self._match_sport(self.sports, self.c.get("sport_name"))
 
     def _init_session(self):
         r = self.s.get(self.c["base"] + "/timeline/day?lang=cs", timeout=TIMEOUT)
@@ -540,14 +659,13 @@ ViktoriaClient = ClubspireClient
 
 # ---------------------------------------------------------------- ADAPTÉR MEMBERZONE ROZPIS (Ivanovice)
 class MemberzoneClient:
-    """GET -> postback tlačítka sportu -> postback datepickeru. Datum v kalendáři MM/dd/yyyy s nulami."""
     DP = "ASPxFormLayout2$Datepicker2"
     VARIANTS = ["prev", "target", "prev+hf", "target+hf"]
     _known_variants = {}
 
-    def __init__(self, cfg=MEMBERZONE):
-        self.c = cfg
-        self.variant = self._known_variants.get(cfg["url"], self.VARIANTS[0])
+    def __init__(self, cfg=None):
+        self.c = cfg or MEMBERZONE[0]
+        self.variant = self._known_variants.get(self.c["url"], self.VARIANTS[0])
         self.tried = []
         self.last_error_html = ""
         self._new_session()
@@ -583,9 +701,10 @@ class MemberzoneClient:
         r.raise_for_status()
         self.first_html = self.html = r.text
         btn = self._sport_button(r.text, self.c["sport_name"])
-        if btn:
-            self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", btn: self.c["sport_name"]})
-            self.sport_html = self.html
+        if not btn:
+            raise RuntimeError(f"sport „{self.c['sport_name']}“ nebyl na stránce nalezen")
+        self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", btn: self.c["sport_name"]})
+        self.sport_html = self.html
 
     @staticmethod
     def shown_date(html):
@@ -703,8 +822,8 @@ class SportovisteClient:
 
 # ---------------------------------------------------------------- ADAPTÉR FIT4ALL
 class Fit4AllClient:
-    def __init__(self, cfg=FIT4ALL):
-        self.c = cfg
+    def __init__(self, cfg=None):
+        self.c = cfg or FIT4ALL[0]
         self.s = requests.Session()
         self.s.headers.update({
             "user-agent": UA,
@@ -726,7 +845,7 @@ class Fit4AllClient:
                                f"titulek: {title.group(1)[:80] if title else '–'}, adresa: {r.url})")
         return r.text
 
-# ---------------------------------------------------------------- POMOCNÉ
+# ---------------------------------------------------------------- POMOCNÉ & PŘEKLADY (CZ / EN)
 try:
     from zoneinfo import ZoneInfo
     TZ = ZoneInfo("Europe/Prague")
@@ -761,17 +880,34 @@ def _dur(s, default_h):
     except Exception:
         return dt.timedelta(hours=default_h)
 
+DOW_CS = "Po Út St Čt Pá So Ne".split()
+DOW_EN = "Mon Tue Wed Thu Fri Sat Sun".split()
+
 def _when(t, now):
     t = max(t, now)
     if t - now < dt.timedelta(minutes=1):
-        return "právě teď"
+        return ("právě teď", "right now")
     if t.date() == now.date():
-        return f"dnes {t:%H:%M}"
+        return (f"dnes {t:%H:%M}", f"today {t:%H:%M}")
     if t.date() == now.date() + dt.timedelta(days=1):
-        return f"zítra {t:%H:%M}"
-    return f'{"po út st čt pá so ne".split()[t.weekday()]} {t:%d.%m. %H:%M}'
+        return (f"zítra {t:%H:%M}", f"tomorrow {t:%H:%M}")
+    return (f'{"po út st čt pá so ne".split()[t.weekday()]} {t:%d.%m. %H:%M}',
+            f'{DOW_EN[t.weekday()]} {t:%d/%m %H:%M}')
 
-DOW = "Po Út St Čt Pá So Ne".split()
+def _t(cs, en):
+    return f'<span data-en="{htmlmod.escape(en)}">{htmlmod.escape(cs)}</span>'
+
+def _wip_html(city_obj, sport_obj):
+    c_cs, c_en = city_obj["cs"], city_obj["en"]
+    s_cs, s_en = sport_obj["cs"], sport_obj["en"]
+    return (
+        f'<div class=wip>'
+        f'<div class=wip-ico>🛠️</div>'
+        f'<h2>{_t("Na přidání tohoto sportoviště usilovně pracujeme!", "We’re actively working on adding this!")}</h2>'
+        f'<p>{_t(f"Pro kombinaci {c_cs} · {s_cs} zatím nemáme napojené rezervační systémy, ale už na tom makáme. Jakmile haly přidáme, objeví se automaticky tady v přehledu.", f"Booking systems for {c_en} · {s_en} aren’t connected yet, but we’re hard at work on it. As soon as the venues are ready, they will appear right here.")}</p>'
+        f'<p class=wip-sub>{_t("Díky za trpělivost – ať to na kurtu dobře padá! 🏸🎾", "Thanks for your patience—have a great game! 🏸🎾")}</p>'
+        f'</div>'
+    )
 
 # ---------------------------------------------------------------- PARSER Reenio
 def parse_terms(data, now=None):
@@ -848,7 +984,7 @@ def parse_xarena(html, now=None, day=None):
                         "free": (c, r) not in busy, "opens": None, "price": None, "block": step_min})
     return out
 
-# ---------------------------------------------------------------- PARSER Clubspire (Viktoria, Kuklenská)
+# ---------------------------------------------------------------- PARSER Clubspire (Viktoria, Kuklenská, …)
 _VK_CELL = re.compile(
     r'<td class="([^"]*)"[^>]*>\s*<div class=\'holder\'>\s*<a class=\'book ajax_popup_trigger\'\s+'
     r'href=\'([^\']*reservationStartTime/(\d{4}-\d\d-\d\dT\d\d:\d\d)[^\']*)\'(.*?)</td>', re.S)
@@ -919,7 +1055,7 @@ def parse_sportoviste(html, now=None):
             free.setdefault(court, []).append((t0, t1))
     out, step = [], dt.timedelta(minutes=30)
     for court, iv in free.items():
-        name = re.sub(r"(?i)badminton\s+kurt\s*č\.?\s*", "Kurt ", court)
+        name = re.sub(r"(?i)(?:badminton|tenis|squash|padel)\s+kurt\s*č\.?\s*", "Kurt ", court)
         for a, b in _merge(iv):
             t = a
             while t + step <= b:
@@ -946,7 +1082,7 @@ def parse_fit4all(html, now=None):
         b0 = dt.datetime(int(dm.group(3)), int(dm.group(2)), int(dm.group(1)), int(tm.group(1)), int(tm.group(2)))
         if b0 < now:
             continue
-        court = re.sub(r"(?i)badminton\s+kurt\s*", "Kurt ", name).strip()
+        court = re.sub(r"(?i)(?:badminton|tenis|squash|padel)\s+kurt\s*", "Kurt ", name).strip()
         out.append({"court": court, "start": b0.strftime("%Y-%m-%d %H:%M"),
                     "end": (b0 + dt.timedelta(minutes=30)).strftime("%Y-%m-%d %H:%M"),
                     "free": "court-cell-free" in cls, "opens": None, "price": None, "block": 30})
@@ -971,6 +1107,8 @@ def _report(errs):
             STATE["errors"].extend(errs)
 
 def _reenio_task(v):
+    city = v.get("city", "brno")
+    sport = v.get("sport", "badminton")
     today = dt.date.today()
     items = [(rid, court, slug, (today + dt.timedelta(days=off)).isoformat())
              for rid, (court, slug) in v["resources"].items()
@@ -978,84 +1116,91 @@ def _reenio_task(v):
     def run():
         with host_slot(v["base"], 1):
             res, errs = fetch_days(
-                ("reenio", v["base"]),
+                ("reenio", v["base"], city, sport),
                 lambda: ReenioClient(v),
                 lambda c, it: (it[1], it[2], c.term_list(it[0], it[3], it[2])),
                 items,
-                v["name"],
+                f'{v["name"]} ({city}/{sport})',
                 v.get("delay", 0.2),
                 fmt_item=lambda it: f"{it[1]} {it[3]}",
             )
         _report(errs)
         def view(now):
-            return [{**t, "venue": v["name"], "court": court,
+            return [{**t, "city": city, "sport": sport, "venue": v["name"], "court": court,
                      "link": f'{v["base"]}{v["section"]}/{slug}/{t["start"][:10]};viewMode=7-days'}
                     for court, slug, data in res for t in parse_terms(data, now)]
         return view
-    return (f'reenio|{v["name"]}', run)
+    return (f'reenio|{city}|{sport}|{v["name"]}', run)
 
 def _bizzy_task(cfg, days, idx=0):
-    host = urlparse(cfg["url"]).hostname or cfg["name"]
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
     par = cfg.get("parallel", 1)
     def run():
-        with host_slot(host, par):
+        with host_slot(cfg["url"], par):
             pages, errs = fetch_days(
-                ("bizzy", cfg["name"], idx),
+                ("bizzy", city, sport, cfg["name"], idx),
                 lambda: BizzyClient(cfg),
                 lambda c, d: c.fetch(d),
                 days,
-                cfg["name"],
+                f'{cfg["name"]} ({city}/{sport})',
                 cfg.get("delay", 0.25),
             )
         _report(errs)
         def view(now):
-            return [{**t, "venue": cfg["name"], "link": cfg["url"]}
+            return [{**t, "city": city, "sport": sport, "venue": cfg["name"], "link": cfg["url"]}
                     for d, html in pages for t in parse_xarena(html, now, d)]
         return view
-    return (f'bizzy|{cfg["name"]}|{idx}', run)
+    return (f'bizzy|{city}|{sport}|{cfg["name"]}|{idx}', run)
 
 def _clubspire_task(cfg, days, idx=0):
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
     par = cfg.get("parallel", 1)
     def run():
         with host_slot(cfg["base"], par):
             pages, errs = fetch_days(
-                ("clubspire", cfg["name"], idx),
+                ("clubspire", city, sport, cfg["name"], idx),
                 lambda: ClubspireClient(cfg),
                 lambda c, d: c.fetch(d),
                 days,
-                cfg["name"],
+                f'{cfg["name"]} ({city}/{sport})',
                 cfg.get("delay", 0.75),
             )
         _report(errs)
         def view(now):
-            return [{**t, "venue": cfg["name"], "link": cfg["base"] + "/timeline/day?lang=cs"}
+            return [{**t, "city": city, "sport": sport, "venue": cfg["name"], "link": cfg["base"] + "/timeline/day?lang=cs"}
                     for html in pages for t in parse_clubspire(html, now, cfg.get("block"))]
         return view
-    return (f'clubspire|{cfg["name"]}|{idx}', run)
+    return (f'clubspire|{city}|{sport}|{cfg["name"]}|{idx}', run)
 
-def _memberzone_task(days, idx=0):
+def _memberzone_task(cfg, days, idx=0):
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
     def run():
-        with host_slot("memberzone_ivanovice", MEMBERZONE["parallel"]):
+        with host_slot(cfg["url"], cfg.get("parallel", 1)):
             pages, errs = fetch_days(
-                ("memberzone", idx),
-                MemberzoneClient,
+                ("memberzone", city, sport, cfg["name"], idx),
+                lambda: MemberzoneClient(cfg),
                 lambda c, d: (d, c.fetch(d)),
                 days,
-                MEMBERZONE["name"],
-                MEMBERZONE.get("delay", 0.25),
+                f'{cfg["name"]} ({city}/{sport})',
+                cfg.get("delay", 0.25),
             )
         _report(errs)
         def view(now):
-            return [{**t, "venue": MEMBERZONE["name"], "link": MEMBERZONE["url"]}
+            return [{**t, "city": city, "sport": sport, "venue": cfg["name"], "link": cfg["url"]}
                     for d, html in pages for t in parse_memberzone(html, now, d)]
         return view
-    return (f'memberzone|{idx}', run)
+    return (f'memberzone|{city}|{sport}|{cfg["name"]}|{idx}', run)
 
 def _sportoviste_task(cfg):
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
     def run():
         until = dt.date.today() + dt.timedelta(days=cfg.get("days_ahead", DAYS_AHEAD))
-        ckey = ("sportoviste", cfg["name"])
-        with host_slot("memberzone_sprint", 1):
+        ckey = ("sportoviste", city, sport, cfg["name"])
+        with host_slot(cfg["url"], 1):
             pages = None
             for attempt in range(1, RETRIES + 1):
                 try:
@@ -1077,48 +1222,56 @@ def _sportoviste_task(cfg):
                     k = (t["court"], t["start"])
                     if k not in seen and t["start"][:10] <= until.isoformat():
                         seen.add(k)
-                        res.append({**t, "venue": cfg["name"], "link": cfg["url"]})
+                        res.append({**t, "city": city, "sport": sport, "venue": cfg["name"], "link": cfg["url"]})
             return res
         return view
-    return (f'sportoviste|{cfg["name"]}', run)
+    return (f'sportoviste|{city}|{sport}|{cfg["name"]}', run)
 
-def _fit4all_task(days, idx=0):
+def _fit4all_task(cfg, days, idx=0):
+    city = cfg.get("city", "brno")
+    sport = cfg.get("sport", "badminton")
     def run():
-        with host_slot("fit4all", FIT4ALL["parallel"]):
+        with host_slot(cfg["url"], cfg.get("parallel", 2)):
             pages, errs = fetch_days(
-                ("fit4all", idx),
-                Fit4AllClient,
+                ("fit4all", city, sport, idx),
+                lambda: Fit4AllClient(cfg),
                 lambda c, d: (d, c.fetch(d)),
                 days,
-                FIT4ALL["name"],
-                FIT4ALL.get("delay", 0.25),
+                f'{cfg["name"]} ({city}/{sport})',
+                cfg.get("delay", 0.25),
             )
         _report(errs)
-        fc = get_client(("fit4all", 0), Fit4AllClient)
+        fc = get_client(("fit4all", city, sport, 0), lambda: Fit4AllClient(cfg))
         def view(now):
-            return [{**t, "venue": FIT4ALL["name"], "link": fc.day_url(d)}
+            return [{**t, "city": city, "sport": sport, "venue": cfg["name"], "link": fc.day_url(d)}
                     for d, html in pages for t in parse_fit4all(html, now)]
         return view
-    return (f'fit4all|{idx}', run)
+    return (f'fit4all|{city}|{sport}|{idx}', run)
 
 def build_tasks():
     tasks = []
     for v in VENUES:
-        tasks.append(_reenio_task(v))
+        if v.get("enabled", True):
+            tasks.append(_reenio_task(v))
     for cfg in BIZZY:
-        for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 1))):
-            tasks.append(_bizzy_task(cfg, ch, i))
+        if cfg.get("enabled", True) and cfg.get("service_id"):
+            for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 1))):
+                tasks.append(_bizzy_task(cfg, ch, i))
     for cfg in CLUBSPIRE:
         if cfg.get("enabled", True):
             for i, ch in enumerate(_chunks(_days(cfg["days_ahead"]), cfg.get("parallel", 1))):
                 tasks.append(_clubspire_task(cfg, ch, i))
-    for i, ch in enumerate(_chunks(_days(MEMBERZONE["days_ahead"]), MEMBERZONE["parallel"])):
-        tasks.append(_memberzone_task(ch, i))
+    for cfg in MEMBERZONE:
+        if cfg.get("enabled", True):
+            for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 1))):
+                tasks.append(_memberzone_task(cfg, ch, i))
     for cfg in SPORTOVISTE:
-        tasks.append(_sportoviste_task(cfg))
-    if FIT4ALL.get("enabled", True):
-        for i, ch in enumerate(_chunks(_days(FIT4ALL["days_ahead"]), FIT4ALL["parallel"])):
-            tasks.append(_fit4all_task(ch, i))
+        if cfg.get("enabled", True):
+            tasks.append(_sportoviste_task(cfg))
+    for cfg in FIT4ALL:
+        if cfg.get("enabled", True) and cfg.get("activity"):
+            for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 2))):
+                tasks.append(_fit4all_task(cfg, ch, i))
     return tasks
 
 _collect_lock = threading.Lock()
@@ -1165,12 +1318,17 @@ def _collect():
         STATE.update(loading=False, updated=dt.datetime.now().strftime("%d.%m. %H:%M"),
                      duration=round(time.time() - t0, 1))
 
-def current_slots():
+def current_slots(city=None, sport=None):
     now = dt.datetime.now()
     with _lock:
         views = list(STATE["results"].values())
-    slots = [s for view in views for s in view(now)]
-    uniq = {(s["venue"], s["court"], s["start"], s["free"]): s for s in slots}
+    slots = [
+        s for view in views for s in view(now)
+        if (city is None or s.get("city", "brno") == city)
+        and (sport is None or s.get("sport", "badminton") == sport)
+    ]
+    uniq = {(s.get("city", "brno"), s.get("sport", "badminton"), s["venue"], s["court"], s["start"], s["free"]): s
+            for s in slots}
     return sorted(uniq.values(), key=lambda s: (s["start"], s["venue"], s["court"]))
 
 def refresher():
@@ -1181,7 +1339,7 @@ def refresher():
             collect()
         time.sleep(REFRESH_MIN * 60)
 
-# ---------------------------------------------------------------- MŘÍŽKA
+# ---------------------------------------------------------------- MŘÍŽKA & SEZNAM
 def build_grid(slots, day, show_later):
     step = dt.timedelta(minutes=GRID_STEP_MIN)
     cells = {}
@@ -1211,7 +1369,6 @@ def _court_key(c):
     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", c)]
 
 def _cell_html(lst, venue, tm):
-    """Buňka = jen číslo volných kurtů; po klepnutí vyskočí karta s kurty a odkazy."""
     if not lst:
         return "none", ""
     free_now = [s for s in lst if s["free"] is True]
@@ -1225,25 +1382,29 @@ def _cell_html(lst, venue, tm):
         meta = f'{s["start"][11:]}–{s["end"][11:]}'
         if s.get("price"):
             meta += f' · {s["price"]} Kč/{s.get("unit", s["block"])} min'
-        if not s["free"]:
-            meta += f' · od {s["opens"]}'
+        if not s["free"] and s.get("opens"):
+            w_cs, w_en = s["opens"]
+            meta += f' · {_t("od " + w_cs, "from " + w_en)}'
         items.append(f'<a class="court{"" if s["free"] else " dim"}" href="{htmlmod.escape(s["link"])}" '
                      f'target=_blank rel=noopener><span class=cn>{htmlmod.escape(s["court"])}</span>'
                      f'<span class=cm>{meta}</span><span class=go>↗</span></a>')
     head = f'<div class=ph><b>{htmlmod.escape(venue)}</b><span>{tm}</span></div>'
     return cls, f'<details><summary>{label}</summary><div class=courts>{head}{"".join(items)}</div></details>'
 
-def _venue_head(v):
-    maps = VENUE_MAPS.get(v)
-    pin = (f'<a class=pin href="{htmlmod.escape(maps)}" target=_blank rel=noopener title="Otevřít v Google Mapách">'
-           f'📍</a>') if maps else ""
+def _venue_head(v, maps_dict):
+    maps = maps_dict.get(v)
+    pin = (f'<a class=pin href="{htmlmod.escape(maps)}" target=_blank rel=noopener '
+           f'title="Otevřít v Google Mapách" data-title-en="Open in Google Maps">📍</a>') if maps else ""
     return f'<th data-venue="{htmlmod.escape(v)}"><div class=vh><span>{htmlmod.escape(v)}</span>{pin}</div></th>'
 
-def render_grid(slots, day, show_later):
+def render_grid(slots, day, show_later, city_obj, sport_obj):
+    venues = venues_for(city_obj["id"], sport_obj["id"])
+    maps_dict = maps_for(city_obj["id"], sport_obj["id"])
+    if not venues:
+        return _wip_html(city_obj, sport_obj)
     times, cells = build_grid(slots, day, show_later)
-    venues = list(VENUE_ORDER)
     if not times:
-        return "<div class=empty>V tento den není nic volného 😕</div>"
+        return f'<div class=empty>{_t("V tento den není nic volného 😕", "No free courts on this day 😕")}</div>'
     step = dt.timedelta(minutes=GRID_STEP_MIN)
     nxt = lambda tm: (dt.datetime.strptime(tm, "%H:%M") + step).strftime("%H:%M")
     ident = lambda lst: sorted((s["court"], s["start"], s["end"]) for s in lst)
@@ -1260,7 +1421,7 @@ def render_grid(slots, day, show_later):
                 span[(tm, v)], span[(t2, v)] = 2, 0
             else:
                 span[(tm, v)] = 1
-    head = "<tr><th class=tcol></th>" + "".join(_venue_head(v) for v in venues) + "</tr>"
+    head = "<tr><th class=tcol></th>" + "".join(_venue_head(v, maps_dict) for v in venues) + "</tr>"
     rows = []
     for tm in times:
         full = tm.endswith(":00")
@@ -1277,21 +1438,28 @@ def render_grid(slots, day, show_later):
     cols = "<colgroup><col class=ct>" + "".join(f'<col data-venue="{htmlmod.escape(v)}">' for v in venues) + "</colgroup>"
     return f"<div class=gridwrap><table class=grid>{cols}{head}{''.join(rows)}</table></div>"
 
-def render_list(slots, day, show_later, show_all):
+def render_list(slots, day, show_later, show_all, city_obj, sport_obj):
+    if not venues_for(city_obj["id"], sport_obj["id"]):
+        return _wip_html(city_obj, sport_obj)
     rows = []
     for s in slots:
         if day and not s["start"].startswith(day): continue
         if s["free"] is False and not show_all: continue
         if s["free"] is None and not (show_later or show_all): continue
-        if s["free"] is True:   cls, txt = "st-free", "volno"
-        elif s["free"] is None: cls, txt = "st-later", f'od {s["opens"]}'
-        else:                   cls, txt = "st-busy", "obsazeno"
+        if s["free"] is True:
+            cls, txt = "st-free", _t("volno", "free")
+        elif s["free"] is None:
+            w_cs, w_en = s["opens"]
+            cls, txt = "st-later", _t(f"od {w_cs}", f"from {w_en}")
+        else:
+            cls, txt = "st-busy", _t("obsazeno", "booked")
         price = f'{s["price"]} Kč / {s.get("unit", s.get("block", 30))} min' if s.get("price") else ""
         rows.append(f'<a class="row" data-venue="{htmlmod.escape(s["venue"])}" href="{htmlmod.escape(s["link"])}" target=_blank rel=noopener>'
                     f'<span class=rt>{s["start"][11:]}–{s["end"][11:]}</span>'
                     f'<span class=rv>{htmlmod.escape(s["venue"])}<small>{htmlmod.escape(s["court"])}</small></span>'
                     f'<span class=rp>{price}</span><span class="st {cls}">{txt}</span></a>')
-    return f'<div class=list>{"".join(rows) or "<div class=empty>Nic nenalezeno</div>"}</div>'
+    empty = f'<div class=empty>{_t("Nic nenalezeno", "Nothing found")}</div>'
+    return f'<div class=list>{"".join(rows) or empty}</div>'
 
 # ---------------------------------------------------------------- VZHLED
 _DARK_VARS = """
@@ -1313,25 +1481,31 @@ CSS = """
 body{margin:0;font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);
   -webkit-tap-highlight-color:transparent}
 a{color:inherit}
-header{position:sticky;top:0;z-index:5;background:var(--bg);padding:14px 16px 8px;border-bottom:1px solid var(--line)}
-.top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.01em;flex:1}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px 8px;border-bottom:1px solid var(--line)}
+.top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.01em;flex:1;min-width:155px}
 .upd{color:var(--muted);font-size:13px}
-.btn{display:inline-flex;align-items:center;gap:6px;padding:7px 14px;border-radius:999px;background:var(--accent);
-  color:var(--accent-ink);text-decoration:none;font-weight:600;font-size:14px;border:0;cursor:pointer}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:var(--accent);
+  color:var(--accent-ink);text-decoration:none;font-weight:600;font-size:13px;border:0;cursor:pointer}
 .btn.warn{background:var(--err);color:#fff}
 .btn.ghost{background:var(--card);color:var(--text);box-shadow:var(--shadow)}
-.theme{display:inline-flex;background:var(--card);border-radius:999px;box-shadow:var(--shadow);padding:3px}
-.theme button{border:0;background:none;color:var(--muted);font:inherit;font-size:13px;padding:4px 10px;border-radius:999px;cursor:pointer}
-.theme button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
-.days{display:flex;gap:6px;overflow-x:auto;padding:10px 0 4px;scrollbar-width:none}
+.btn.coffee{background:#ffdd00;color:#111111;box-shadow:var(--shadow)}
+.pillgroup{display:inline-flex;background:var(--card);border-radius:999px;box-shadow:var(--shadow);padding:3px}
+.pillgroup button{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:4px 9px;border-radius:999px;cursor:pointer}
+.pillgroup button.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.strip{display:flex;gap:6px;overflow-x:auto;padding:8px 0 2px;scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.strip a{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;
+  background:var(--card);box-shadow:var(--shadow);text-decoration:none;font-size:13px;font-weight:600}
+.strip a.sel{background:var(--accent);color:var(--accent-ink)}
+.days{display:flex;gap:6px;overflow-x:auto;padding:8px 0 4px;scrollbar-width:none}
 .days::-webkit-scrollbar{display:none}
 .days a{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;min-width:50px;padding:6px 8px;border-radius:12px;
   background:var(--card);box-shadow:var(--shadow);text-decoration:none;color:var(--text);font-size:12px}
 .days a b{font-size:16px}
 .days a.sel{background:var(--accent);color:var(--accent-ink)}
 .days a.we:not(.sel) b{color:var(--accent)}
-.bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
 .bar a{font-size:13px;padding:5px 12px;border-radius:999px;background:var(--card);box-shadow:var(--shadow);text-decoration:none}
 .bar a.on{background:var(--accent);color:var(--accent-ink)}
 .vbar{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center}
@@ -1341,9 +1515,10 @@ h1{font-size:20px;margin:0;font-weight:700;letter-spacing:-.01em;flex:1}
 .vbtn.vreset{background:transparent;border-style:dashed;color:var(--text);opacity:1}
 .legend{display:flex;gap:10px;align-items:center;color:var(--muted);font-size:12px;margin-top:8px;flex-wrap:wrap}
 .legend i{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:4px}
+[hidden]{display:none!important}
 main{padding:12px 16px 20px}
 .gridwrap{overflow:auto;border-radius:16px;background:var(--card);box-shadow:var(--shadow);
-  max-height:calc(100vh - var(--hh,220px) - 28px);max-height:calc(100dvh - var(--hh,220px) - 28px);overscroll-behavior:contain}
+  max-height:calc(100vh - var(--hh,260px) - 28px);max-height:calc(100dvh - var(--hh,260px) - 28px);overscroll-behavior:contain}
 table.grid{border-collapse:separate;border-spacing:0;width:100%;table-layout:fixed}
 col.ct{width:52px}
 table.grid th{position:sticky;top:0;background:var(--card);z-index:2;padding:10px 3px 8px;font-size:12px;font-weight:600;
@@ -1391,6 +1566,12 @@ details[open] .courts{display:flex;flex-direction:column;position:fixed;z-index:
 .st-free{background:var(--g3);color:var(--g3t)}.st-later{background:var(--later);color:var(--latert)}
 .st-busy{background:var(--later);color:var(--muted);text-decoration:line-through}
 .empty{padding:40px;text-align:center;color:var(--muted);background:var(--card);border-radius:16px;box-shadow:var(--shadow)}
+.wip{padding:44px 24px;text-align:center;background:var(--card);border-radius:16px;box-shadow:var(--shadow);
+  max-width:560px;margin:20px auto}
+.wip-ico{font-size:40px;margin-bottom:10px}
+.wip h2{margin:0 0 10px;font-size:19px}
+.wip p{margin:0 auto 10px;color:var(--muted);max-width:440px;line-height:1.5}
+.wip .wip-sub{color:var(--text);font-weight:600;font-size:14px;margin-top:14px}
 .errs{margin-top:14px;color:var(--err);font-size:12px}
 .errs summary{color:var(--err);padding:4px 0;justify-content:flex-start}
 .load{color:#d97706;font-weight:600}
@@ -1406,6 +1587,9 @@ THEME_JS = """<style id="venue-filter-style"></style><script>
 function getHiddenVenues(){
   try{return JSON.parse(localStorage.getItem('hidden_venues')||'[]');}catch(e){return [];}
 }
+function activeVenueButtons(){
+  return Array.from(document.querySelectorAll('.vbar:not([hidden]) .vbtn[data-venue]'));
+}
 function applyVenues(){
   var hidden=getHiddenVenues();
   var st=document.getElementById('venue-filter-style');
@@ -1415,12 +1599,13 @@ function applyVenues(){
       return 'table.grid [data-venue="'+esc+'"],.list [data-venue="'+esc+'"]{display:none!important}';
     }).join('');
   }
-  var btns=document.querySelectorAll('.vbar .vbtn[data-venue]');
+  var btns=activeVenueButtons();
   btns.forEach(function(b){b.classList.toggle('on',hidden.indexOf(b.dataset.venue)===-1);});
+  var visibleHidden=btns.filter(function(b){return hidden.indexOf(b.dataset.venue)!==-1;}).length;
   var rst=document.getElementById('vreset');
-  if(rst) rst.hidden=hidden.length===0;
+  if(rst) rst.hidden=visibleHidden===0;
   var msg=document.getElementById('all-hidden-msg');
-  if(msg) msg.hidden=!(btns.length>0&&hidden.length>=btns.length);
+  if(msg) msg.hidden=!(btns.length>0&&visibleHidden>=btns.length);
   setHH();
 }
 function toggleVenue(v){
@@ -1431,8 +1616,27 @@ function toggleVenue(v){
   applyVenues();
 }
 function resetVenues(){
-  localStorage.removeItem('hidden_venues');
+  var activeNames=activeVenueButtons().map(function(b){return b.dataset.venue;});
+  var hidden=getHiddenVenues().filter(function(v){return activeNames.indexOf(v)===-1;});
+  localStorage.setItem('hidden_venues',JSON.stringify(hidden));
   applyVenues();
+}
+function setLang(lang){
+  localStorage.setItem('lang',lang);
+  document.documentElement.lang=lang;
+  document.title=(lang==='en')?'Free Courts · CZ':'Volné kurty · ČR';
+  document.querySelectorAll('[data-en]').forEach(function(el){
+    if(el.dataset.cs===undefined) el.dataset.cs=el.textContent;
+    el.textContent=(lang==='en')?el.dataset.en:el.dataset.cs;
+  });
+  document.querySelectorAll('[data-title-en]').forEach(function(el){
+    if(el.dataset.titleCs===undefined) el.dataset.titleCs=el.title;
+    el.title=(lang==='en')?el.dataset.titleEn:el.dataset.titleCs;
+  });
+  document.querySelectorAll('.langsw button').forEach(function(b){
+    b.classList.toggle('on',b.dataset.l===lang);
+  });
+  setHH();
 }
 (function(){
   var t=localStorage.getItem('theme')||'system';
@@ -1441,9 +1645,14 @@ function resetVenues(){
 })();
 function setTheme(t){localStorage.setItem('theme',t);
  if(t==='system')delete document.documentElement.dataset.theme;else document.documentElement.dataset.theme=t;
- document.querySelectorAll('.theme button').forEach(function(b){b.classList.toggle('on',b.dataset.t===t);});}
+ document.querySelectorAll('.themesw button').forEach(function(b){b.classList.toggle('on',b.dataset.t===t);});}
 function setHH(){var h=document.querySelector('header');if(h)document.documentElement.style.setProperty('--hh',h.offsetHeight+'px');}
-document.addEventListener('DOMContentLoaded',function(){setTheme(localStorage.getItem('theme')||'system');applyVenues();setHH();});
+document.addEventListener('DOMContentLoaded',function(){
+  setTheme(localStorage.getItem('theme')||'system');
+  setLang(localStorage.getItem('lang')||'cs');
+  applyVenues();
+  setHH();
+});
 addEventListener('resize',setHH);addEventListener('load',setHH);
 document.addEventListener('click',function(e){
   document.querySelectorAll('details[open]').forEach(function(d){
@@ -1458,45 +1667,77 @@ PAGE = """<!doctype html><html lang=cs><meta charset=utf-8>
 <meta name=color-scheme content="light dark">
 <meta name=theme-color media="(prefers-color-scheme: light)" content="#f3f5f7">
 <meta name=theme-color media="(prefers-color-scheme: dark)" content="#0f1418">
-%(head)s<title>Badminton Brno</title><style>%(css)s</style>
+%(head)s<title>Volné kurty · ČR</title><style>%(css)s</style>
 %(theme)s
 <header>
-  <div class=top><h1>🏸 Volné kurty · Brno</h1><span class=upd>%(status)s</span>%(button)s
-  <span class=theme><button data-t=light onclick="setTheme('light')">☀ Světlý</button><button data-t=dark onclick="setTheme('dark')">☾ Tmavý</button><button data-t=system class=on onclick="setTheme('system')">Systém</button></span></div>
-  <div class=days>%(days)s</div>
+  <div class=top>
+    <h1>🏟 %(title)s</h1>
+    <span class=upd>%(status)s</span>
+    %(button)s
+    %(coffee)s
+    <span class="pillgroup langsw"><button data-l=cs class=on onclick="setLang('cs')">CZ</button><button data-l=en onclick="setLang('en')">EN</button></span>
+    <span class="pillgroup themesw"><button data-t=light onclick="setTheme('light')">☀</button><button data-t=dark onclick="setTheme('dark')">☾</button><button data-t=system class=on onclick="setTheme('system')">Auto</button></span>
+  </div>
+  <div class="strip cities">%(cities)s</div>
+  <div class="strip sports">%(sports)s</div>
+  <div class=days id=days-bar%(hide_controls)s>%(days)s</div>
   %(bar)s
   %(venues)s
-  <div class=legend><span><i style="background:var(--g1)"></i>1 kurt</span><span><i style="background:var(--g2)"></i>2 kurty</span>
-  <span><i style="background:var(--g3)"></i>3 a více</span><span>číslo = počet volných kurtů · 📍 mapa</span></div>
+  <div class=legend id=legend-bar%(hide_controls)s>
+    <span><i style="background:var(--g1)"></i>%(leg1)s</span>
+    <span><i style="background:var(--g2)"></i>%(leg2)s</span>
+    <span><i style="background:var(--g3)"></i>%(leg3)s</span>
+    <span>%(leg4)s</span>
+  </div>
 </header>
-<main><div class=empty id=all-hidden-msg hidden>Všechny haly jsou skryté. Vyber alespoň jednu nahoře.</div>%(body)s%(errs)s</main>
+<main><div class=empty id=all-hidden-msg hidden>%(all_hidden)s</div>%(body)s%(errs)s</main>
 %(script)s</html>"""
 
-def _venues_bar():
+def _coffee_btn():
+    if not BUY_ME_A_COFFEE_URL:
+        return ""
+    return (f'<a class="btn coffee" href="{htmlmod.escape(BUY_ME_A_COFFEE_URL)}" '
+            f'target=_blank rel=noopener>☕ {_t("Podpořit autora", "Buy me a coffee")}</a>')
+
+def _venues_bar(city, sport, hidden=False):
+    vlist = venues_for(city, sport)
+    if not vlist:
+        return f'<div class=vbar data-city="{city}" data-sport="{sport}" hidden></div>'
     btns = "".join(
         f'<button type=button class="vbtn on" data-venue="{htmlmod.escape(v)}" '
         f'onclick="toggleVenue(this.dataset.venue)">{htmlmod.escape(v)}</button>'
-        for v in VENUE_ORDER
+        for v in vlist
     )
-    reset = '<button type=button class="vbtn vreset" id=vreset hidden onclick="resetVenues()">Zobrazit vše</button>'
-    return f'<div class=vbar aria-label="Filtr hal">{btns}{reset}</div>'
+    reset = (f'<button type=button class="vbtn vreset" id=vreset hidden '
+             f'onclick="resetVenues()">{_t("Zobrazit vše", "Show all")}</button>')
+    return (f'<div class=vbar data-city="{city}" data-sport="{sport}" '
+            f'aria-label="Filtr hal"{" hidden" if hidden else ""}>{btns}{reset}</div>')
 
 def _day_tab(d, sel, href, extra=""):
     we = " we" if d.weekday() >= 5 else ""
     return (f'<a class="{"sel" if sel else ""}{we}" href="{href}" data-d="{d.isoformat()}"{extra}>'
-            f'{DOW[d.weekday()]}<b>{d.day}</b></a>')
+            f'{_t(DOW_CS[d.weekday()], DOW_EN[d.weekday()])}<b>{d.day}</b></a>')
 
 def _errs_html(errs):
     if not errs:
         return ""
-    return (f'<details class=errs><summary>⚠ {len(errs)} chyb při načítání</summary>'
+    return (f'<details class=errs><summary>⚠ {len(errs)} {_t("chyb při načítání", "loading errors")}</summary>'
             + "".join(f"<div>{htmlmod.escape(e)}</div>" for e in errs) + "</details>")
 
 def _max_days():
-    return max([DAYS_AHEAD + 1, MEMBERZONE["days_ahead"] + 1, FIT4ALL["days_ahead"] + 1]
-               + [c["days_ahead"] + 1 for c in CLUBSPIRE]
-               + [b.get("days_ahead", DAYS_AHEAD) + 1 for b in BIZZY]
-               + [s.get("days_ahead", DAYS_AHEAD) + 1 for s in SPORTOVISTE])
+    return max([DAYS_AHEAD + 1] + [c.get("days_ahead", DAYS_AHEAD) + 1 for c in _ALL_CFG])
+
+def _common_i18n():
+    return {
+        "title": _t("Volné kurty", "Free Courts"),
+        "coffee": _coffee_btn(),
+        "leg1": _t("1 kurt", "1 court"),
+        "leg2": _t("2 kurty", "2 courts"),
+        "leg3": _t("3 a více", "3+ courts"),
+        "leg4": _t("číslo = počet volných kurtů · 📍 mapa", "number = free courts · 📍 map"),
+        "all_hidden": _t("Všechny haly jsou skryté. Vyber alespoň jednu nahoře.",
+                         "All venues are hidden. Select at least one above."),
+    }
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -1510,36 +1751,63 @@ class H(BaseHTTPRequestHandler):
             return
         q = parse_qs(u.query)
         today = dt.date.today()
+        city_map = {c["id"]: c for c in CITIES}
+        sport_map = {s["id"]: s for s in SPORTS}
+        city = q.get("c", [CITIES[0]["id"]])[0]
+        if city not in city_map:
+            city = CITIES[0]["id"]
+        sport = q.get("s", [SPORTS[0]["id"]])[0]
+        if sport not in sport_map:
+            sport = SPORTS[0]["id"]
         day = q.get("d", [today.isoformat()])[0]
         view = q.get("v", ["grid"])[0]
         show_later, show_all = "later" in q, "all" in q
-        params = {"d": day, "v": view}
+        params = {"c": city, "s": sport, "d": day, "v": view}
         if show_later: params["later"] = 1
         if show_all: params["all"] = 1
         link = lambda **kw: "?" + urlencode({k: v for k, v in {**params, **kw}.items() if v is not None})
+
+        cities_tabs = "".join(
+            f'<a class="{"sel" if c["id"] == city else ""}" href="{link(c=c["id"])}">'
+            f'📍 {_t(c["cs"], c["en"])}</a>'
+            for c in CITIES
+        )
+        sports_tabs = "".join(
+            f'<a class="{"sel" if sp["id"] == sport else ""}" href="{link(s=sp["id"])}">'
+            f'{sp["icon"]} {_t(sp["cs"], sp["en"])}</a>'
+            for sp in SPORTS
+        )
+        has_venues = bool(venues_for(city, sport))
         days = "".join(_day_tab(today + dt.timedelta(days=i), (today + dt.timedelta(days=i)).isoformat() == day,
                                 link(d=(today + dt.timedelta(days=i)).isoformat()))
                        for i in range(_max_days()))
         bar = [f'<a href="{link(v="list" if view == "grid" else "grid")}">'
-               f'{"☰ Seznam" if view == "grid" else "▦ Mřížka"}</a>',
+               f'{_t("☰ Seznam", "☰ List") if view == "grid" else _t("▦ Mřížka", "▦ Grid")}</a>',
                f'<a class="{"on" if show_later else ""}" href="{link(later=None if show_later else 1)}">'
-               f'Ukázat i neotevřené rezervace</a>']
+               f'{_t("Ukázat i neotevřené rezervace", "Show not-yet-open slots")}</a>']
         if view == "list":
-            bar.append(f'<a class="{"on" if show_all else ""}" href="{link(all=None if show_all else 1)}">i obsazené</a>')
-        slots = current_slots()
-        body = render_grid(slots, day, show_later) if view == "grid" else render_list(slots, day, show_later, show_all)
+            bar.append(f'<a class="{"on" if show_all else ""}" href="{link(all=None if show_all else 1)}">'
+                       f'{_t("i obsazené", "incl. booked")}</a>')
+        slots = current_slots(city, sport) if has_venues else []
+        body = (render_grid(slots, day, show_later, city_map[city], sport_map[sport]) if view == "grid"
+                else render_list(slots, day, show_later, show_all, city_map[city], sport_map[sport]))
         with _lock:
             loading, done, total = STATE["loading"], STATE["done"], STATE["total"]
             upd, dur, errs = STATE["updated"], STATE.get("duration"), list(STATE["errors"])
         if loading:
-            status = f'<span class=load>Načítám… {done}/{total}</span>'
+            status = f'<span class=load>{_t("Načítám…", "Loading…")} {done}/{total}</span>'
             button = ""
         else:
-            status = f'Aktualizováno {upd or "–"}' + (f' · {dur} s' if dur else "")
-            button = f'<a class="btn{" warn" if errs else ""}" href="/refresh?{urlencode(params)}">🔄 Obnovit</a>'
-        page = PAGE % {"head": '<meta http-equiv=refresh content=3>' if loading else "", "css": CSS,
-                       "theme": THEME_JS, "status": status, "button": button, "days": days,
-                       "bar": f'<div class=bar>{"".join(bar)}</div>', "venues": _venues_bar(),
+            status = f'{_t("Aktualizováno", "Updated")} {upd or "–"}' + (f' · {dur} s' if dur else "")
+            button = f'<a class="btn{" warn" if errs else ""}" href="/refresh?{urlencode(params)}">🔄 {_t("Obnovit", "Refresh")}</a>'
+        hide_attr = "" if has_venues else " hidden"
+        page = PAGE % {**_common_i18n(),
+                       "head": '<meta http-equiv=refresh content=3>' if loading else "",
+                       "css": CSS, "theme": THEME_JS, "status": status, "button": button,
+                       "cities": cities_tabs, "sports": sports_tabs, "days": days,
+                       "bar": f'<div class=bar id=view-bar{hide_attr}>{"".join(bar)}</div>',
+                       "venues": _venues_bar(city, sport, hidden=not has_venues),
+                       "hide_controls": hide_attr,
                        "body": body, "errs": _errs_html(errs), "script": ""}
         self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers(); self.wfile.write(page.encode())
@@ -1547,7 +1815,7 @@ class H(BaseHTTPRequestHandler):
 class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
-# ---------------------------------------------------------------- EXPORT (statická PWA pro mobil)
+# ---------------------------------------------------------------- EXPORT (statická PWA pro GitHub Pages)
 def _icon_png(path, size):
     try:
         from PIL import Image, ImageDraw, ImageFont
@@ -1559,36 +1827,74 @@ def _icon_png(path, size):
         font = ImageFont.truetype("DejaVuSans-Bold.ttf", int(size * 0.42))
     except OSError:
         font = ImageFont.load_default()
-    box = d.textbbox((0, 0), "BB", font=font)
+    box = d.textbbox((0, 0), "VK", font=font)
     d.text(((size - (box[2] - box[0])) / 2 - box[0], (size - (box[3] - box[1])) / 2 - box[1]),
-           "BB", fill="white", font=font)
+           "VK", fill="white", font=font)
     img.save(path)
     return True
 
 EXPORT_JS = """<script>
-function show(d){
-  document.querySelectorAll('.day').forEach(function(e){e.hidden=e.id!=='d'+d;});
-  document.querySelectorAll('.days a').forEach(function(a){a.classList.toggle('sel',a.dataset.d===d);});
-  history.replaceState(null,'','#'+d);
+var CUR_CITY='brno', CUR_SPORT='badminton', CUR_DAY='';
+function updateView(){
+  var pid='p-'+CUR_CITY+'-'+CUR_SPORT;
+  var panel=document.getElementById(pid);
+  document.querySelectorAll('.panel').forEach(function(e){e.hidden=e.id!==pid;});
+  document.querySelectorAll('.cities a').forEach(function(a){a.classList.toggle('sel',a.dataset.c===CUR_CITY);});
+  document.querySelectorAll('.sports a').forEach(function(a){a.classList.toggle('sel',a.dataset.s===CUR_SPORT);});
+  document.querySelectorAll('.vbar[data-city]').forEach(function(v){
+    v.hidden=!(v.dataset.city===CUR_CITY&&v.dataset.sport===CUR_SPORT);
+  });
+  var active=panel&&panel.dataset.hasVenues==='1';
+  ['days-bar','view-bar','legend-bar'].forEach(function(id){
+    var el=document.getElementById(id);
+    if(el) el.hidden=!active;
+  });
+  if(active&&CUR_DAY){
+    panel.querySelectorAll('.day').forEach(function(e){e.hidden=e.dataset.d!==CUR_DAY;});
+    document.querySelectorAll('.days a').forEach(function(a){a.classList.toggle('sel',a.dataset.d===CUR_DAY);});
+  }
+  localStorage.setItem('sel_city',CUR_CITY);
+  localStorage.setItem('sel_sport',CUR_SPORT);
+  history.replaceState(null,'','#'+CUR_CITY+':'+CUR_SPORT+(active&&CUR_DAY?':'+CUR_DAY:''));
+  applyVenues();
 }
+function showCity(c){CUR_CITY=c;updateView();}
+function showSport(s){CUR_SPORT=s;updateView();}
+function show(d){CUR_DAY=d;updateView();}
 function toggleLater(a){document.body.classList.toggle('showlater');a.classList.toggle('on');}
 function hidePast(){
   var now=new Date(),p=function(n){return String(n).padStart(2,'0');};
   var today=now.getFullYear()+'-'+p(now.getMonth()+1)+'-'+p(now.getDate());
   var hm=p(now.getHours())+':'+p(now.getMinutes());
-  var el=document.getElementById('d'+today);
-  if(el) el.querySelectorAll('tr[data-t]').forEach(function(r){if(r.dataset.t<hm) r.hidden=true;});
+  document.querySelectorAll('.day[data-d="'+today+'"] tr[data-t]').forEach(function(r){if(r.dataset.t<hm) r.hidden=true;});
 }
 document.addEventListener('DOMContentLoaded',function(){
-  var first=document.querySelector('.days a'),want=location.hash.slice(1);
-  show(document.getElementById('d'+want)?want:first.dataset.d);
+  var defC=document.querySelector('.cities a').dataset.c;
+  var defS=document.querySelector('.sports a').dataset.s;
+  var defD=document.querySelector('.days a').dataset.d;
+  var c=localStorage.getItem('sel_city')||defC;
+  var s=localStorage.getItem('sel_sport')||defS;
+  var d=defD;
+  var h=location.hash.slice(1);
+  if(h){
+    var parts=h.split(':');
+    if(parts.length>=2&&document.getElementById('p-'+parts[0]+'-'+parts[1])){
+      c=parts[0]; s=parts[1];
+      if(parts[2]&&document.querySelector('.days a[data-d="'+parts[2]+'"]')) d=parts[2];
+    }else if(document.querySelector('.days a[data-d="'+parts[0]+'"]')){
+      d=parts[0];
+    }
+  }
+  if(!document.getElementById('p-'+c+'-'+s)){c=defC;s=defS;}
+  CUR_CITY=c; CUR_SPORT=s; CUR_DAY=d;
+  updateView();
   hidePast();
   if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 });
 </script>"""
 
 EXPORT_SW = """
-const C='badminton-v4';
+const C='volne-kurty-v2';
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'])))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
@@ -1600,31 +1906,69 @@ self.addEventListener('fetch',e=>{
 def export_site(out_dir):
     os.makedirs(out_dir, exist_ok=True)
     collect()
-    slots = current_slots()
+    all_slots = current_slots()
     today = dt.date.today()
-    tabs, days = [], []
+    cities_tabs = "".join(
+        f'<a href="#c-{c["id"]}" data-c="{c["id"]}" onclick="showCity(\'{c["id"]}\');return false">'
+        f'📍 {_t(c["cs"], c["en"])}</a>'
+        for c in CITIES
+    )
+    sports_tabs = "".join(
+        f'<a href="#s-{sp["id"]}" data-s="{sp["id"]}" onclick="showSport(\'{sp["id"]}\');return false">'
+        f'{sp["icon"]} {_t(sp["cs"], sp["en"])}</a>'
+        for sp in SPORTS
+    )
+    tabs = []
     for i in range(_max_days()):
         d = today + dt.timedelta(days=i)
         ds = d.isoformat()
         tabs.append(_day_tab(d, False, f"#{ds}", f' onclick="show(\'{ds}\');return false"'))
-        days.append(f'<div class=day id="d{ds}" hidden><div class=v-now>{render_grid(slots, ds, False)}</div>'
-                    f'<div class=v-later>{render_grid(slots, ds, True)}</div></div>')
+
+    panels, venues_bars = [], []
+    for ci, c in enumerate(CITIES):
+        for si, sp in enumerate(SPORTS):
+            cid, sid = c["id"], sp["id"]
+            is_first = (ci == 0 and si == 0)
+            has_v = bool(venues_for(cid, sid))
+            venues_bars.append(_venues_bar(cid, sid, hidden=not (is_first and has_v)))
+            if has_v:
+                cs_slots = [s for s in all_slots
+                            if s.get("city", "brno") == cid and s.get("sport", "badminton") == sid]
+                days_html = []
+                for i in range(_max_days()):
+                    ds = (today + dt.timedelta(days=i)).isoformat()
+                    days_html.append(
+                        f'<div class=day data-d="{ds}" hidden>'
+                        f'<div class=v-now>{render_grid(cs_slots, ds, False, c, sp)}</div>'
+                        f'<div class=v-later>{render_grid(cs_slots, ds, True, c, sp)}</div></div>'
+                    )
+                panels.append(f'<div class=panel id="p-{cid}-{sid}" data-has-venues=1{" hidden" if not is_first else ""}>'
+                              f'{"".join(days_html)}</div>')
+            else:
+                panels.append(f'<div class=panel id="p-{cid}-{sid}" data-has-venues=0{" hidden" if not is_first else ""}>'
+                              f'{_wip_html(c, sp)}</div>')
+
+    first_has_v = bool(venues_for(CITIES[0]["id"], SPORTS[0]["id"]))
+    hide_attr = "" if first_has_v else " hidden"
     with _lock:
         upd, errs = STATE["updated"], list(STATE["errors"])
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
     head = ('<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
-            '<meta name=apple-mobile-web-app-title content="Badminton">'
+            '<meta name=apple-mobile-web-app-title content="Volné kurty">'
             '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon-192.png">')
-    html = PAGE % {"head": head, "css": css, "theme": THEME_JS, "status": f"Aktualizováno {upd}",
+    html = PAGE % {**_common_i18n(),
+                   "head": head, "css": css, "theme": THEME_JS,
+                   "status": f'{_t("Aktualizováno", "Updated")} {upd}',
                    "button": '<a class="btn ghost" href="#" onclick="location.reload();return false">🔄</a>',
-                   "days": "".join(tabs),
-                   "bar": '<div class=bar><a href="#" onclick="toggleLater(this);return false">'
-                          'Ukázat i neotevřené rezervace</a></div>',
-                   "venues": _venues_bar(),
-                   "body": "".join(days), "errs": _errs_html(errs), "script": EXPORT_JS}
+                   "cities": cities_tabs, "sports": sports_tabs, "days": "".join(tabs),
+                   "bar": f'<div class=bar id=view-bar{hide_attr}><a href="#" onclick="toggleLater(this);return false">'
+                          f'{_t("Ukázat i neotevřené rezervace", "Show not-yet-open slots")}</a></div>',
+                   "venues": "".join(venues_bars),
+                   "hide_controls": hide_attr,
+                   "body": "".join(panels), "errs": _errs_html(errs), "script": EXPORT_JS}
     open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8").write(html)
-    json.dump({"name": "Badminton Brno – volné kurty", "short_name": "Badminton",
+    json.dump({"name": "Volné kurty – přehled sportovišť", "short_name": "Volné kurty",
                "start_url": "./", "display": "standalone", "background_color": "#0f1418",
                "theme_color": "#16a34a",
                "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
@@ -1634,7 +1978,7 @@ def export_site(out_dir):
     for s in (192, 512):
         _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
-    return len(slots), errs
+    return len(all_slots), errs
 
 # ---------------------------------------------------------------- MAIN
 def _parse_day(arg):
@@ -1671,6 +2015,8 @@ if __name__ == "__main__":
     ap.add_argument("--dump-sprint", action="store_true")
     ap.add_argument("--dump-fit4all", nargs="?", const="+1", default=None)
     ap.add_argument("--cli", action="store_true")
+    ap.add_argument("--city", default=None, help="Filtr města pro --cli (např. brno, praha)")
+    ap.add_argument("--sport", default=None, help="Filtr sportu pro --cli (např. badminton, squash, tenis)")
     ap.add_argument("--export", metavar="SLOZKA")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--host", default="127.0.0.1")
@@ -1681,7 +2027,7 @@ if __name__ == "__main__":
         for e in errs: print("CHYBA:", e)
     elif a.dump_fit4all:
         d = _parse_day(a.dump_fit4all)
-        fc = Fit4AllClient()
+        fc = Fit4AllClient(FIT4ALL[0])
         try:
             html = fc.fetch(d)
         except Exception as e:
@@ -1699,7 +2045,7 @@ if __name__ == "__main__":
             print(f"Stránka {i}: {len(sl)} volných 30min bloků, dny {ds[0] if ds else '–'} … {ds[-1] if ds else '–'}")
     elif a.dump_memberzone:
         d = _parse_day(a.dump_memberzone)
-        mz = MemberzoneClient()
+        mz = MemberzoneClient(MEMBERZONE[0])
         html = ""
         try:
             html = mz.fetch(d)
@@ -1736,10 +2082,10 @@ if __name__ == "__main__":
         print("Uloženo do reenio_dump.json")
     elif a.cli:
         collect()
-        for s in current_slots():
+        for s in current_slots(a.city, a.sport):
             if s["free"] is True:
                 p = f'{s["price"]} Kč/{s.get("unit", s["block"])} min' if s.get("price") else ""
-                print(f'{s["start"]}–{s["end"][11:]}  {s["venue"]}  {s["court"]}  {p}')
+                print(f'[{s.get("city", "brno")}/{s.get("sport", "badminton")}] {s["start"]}–{s["end"][11:]}  {s["venue"]}  {s["court"]}  {p}')
         for e in STATE["errors"]: print("CHYBA:", e)
         print(f'Načteno za {STATE.get("duration")} s')
     else:
