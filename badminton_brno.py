@@ -2660,8 +2660,7 @@ def export_site(out_dir):
     hide_attr = "" if first_has_v else " hidden"
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
     src_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
-    has_src_icon = os.path.isfile(src_icon)
-    if has_src_icon:
+    if os.path.isfile(src_icon):
         for s in (192, 512):
             _copy_icon(src_icon, os.path.join(out_dir, f"icon-{s}.png"))
     else:
@@ -2691,8 +2690,6 @@ def export_site(out_dir):
                          {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}]},
               open(os.path.join(out_dir, "manifest.webmanifest"), "w", encoding="utf-8"), ensure_ascii=False)
     open(os.path.join(out_dir, "sw.js"), "w", encoding="utf-8").write(EXPORT_SW)
-    for s in (192, 512):
-        _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
     return len(all_slots), errs
 
