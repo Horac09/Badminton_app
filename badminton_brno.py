@@ -27,6 +27,18 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs, urlencode
 import requests
+import shutil
+
+def _copy_icon(src_path, dst_path):
+    try:
+        from PIL import Image
+        sz = int(re.search(r"-(\d+)\.png$", dst_path).group(1))
+        im = Image.open(src_path).convert("RGBA").resize((sz, sz), Image.Resampling.LANCZOS)
+        im.save(dst_path)
+        return True
+    except Exception:
+        shutil.copyfile(src_path, dst_path)
+        return True
 
 # ---------------------------------------------------------------- KONFIGURACE
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/horac09"  # prázdné "" = tlačítko se skryje
@@ -2409,6 +2421,16 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Location", "/" + (("?" + u.query) if u.query else ""))
             self.end_headers()
             return
+        if u.path == "/icon.png":
+            src_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
+            if os.path.isfile(src_icon):
+                with open(src_icon, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(data)
+                return
         q = parse_qs(u.query)
         today = dt.date.today()
         city_map = {c["id"]: c for c in CITIES}
@@ -2449,13 +2471,11 @@ class H(BaseHTTPRequestHandler):
             bar.append(f'<a class="{"on" if show_all else ""}" href="{link(all=None if show_all else 1)}">'
                        f'{_t("i obsazené", "incl. booked")}</a>')
         slots = current_slots(city, sport) if has_venues else []
-        body = (render_grid(slots, day, show_later, city_map[city], sport_map[sport]) if view == "grid"
-                else render_list(slots, day, show_later, show_all, city_map[city], sport_map[sport]))
         with _lock:
             loading, done, total = STATE["loading"], STATE["done"], STATE["total"]
             upd, dur, errs = STATE["updated"], STATE.get("duration"), list(STATE["errors"])
         body = (render_grid(slots, day, show_later, city_map[city], sport_map[sport], errs) if view == "grid"
-        else render_list(slots, day, show_later, show_all, city_map[city], sport_map[sport]))
+            else render_list(slots, day, show_later, show_all, city_map[city], sport_map[sport]))
         if loading:
             status = f'<span class=load>{_t("Načítám…", "Loading…")} {done}/{total}</span>'
             button = ""
@@ -2463,8 +2483,11 @@ class H(BaseHTTPRequestHandler):
             status = f'{_t("Aktualizováno", "Updated")} {upd or "–"}' + (f' · {dur} s' if dur else "")
             button = f'<a class="btn{" warn" if errs else ""}" href="/refresh?{urlencode(params)}">🔄 {_t("Obnovit", "Refresh")}</a>'
         hide_attr = "" if has_venues else " hidden"
+        head_parts = ['<link rel=icon type="image/png" href="/icon.png">']
+        if loading:
+            head_parts.append('<meta http-equiv=refresh content=3>')
         page = PAGE % {**_common_i18n(),
-                       "head": '<link rel=icon type="image/svg+xml" href="{svg_icon}">' if loading else "",
+                       "head": "".join(head_parts),
                        "css": CSS, "theme": THEME_JS, "status": status, "button": button,
                        "cities": cities_tabs, "sports": sports_tabs, "days": days,
                        "bar": f'<div class=bar id=view-bar{hide_attr}>{"".join(bar)}</div>',
@@ -2636,15 +2659,16 @@ def export_site(out_dir):
     first_has_v = bool(venues_for(CITIES[0]["id"], SPORTS[0]["id"]))
     hide_attr = "" if first_has_v else " hidden"
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
-    svg_icon = (
-        "data:image/svg+xml,"
-        "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
-        "%3Crect width='64' height='64' rx='14' fill='%2316a34a'/%3E"
-        "%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' "
-        "font-family='sans-serif' font-size='28' font-weight='bold' fill='white'%3EVK%3C/text%3E%3C/svg%3E"
-    )
-    head = (f'<link rel=icon type="image/svg+xml" href="{svg_icon}">'
-            '<link rel=icon sizes="192x192" href="icon-192.png">'
+    src_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
+    has_src_icon = os.path.isfile(src_icon)
+    if has_src_icon:
+        for s in (192, 512):
+            _copy_icon(src_icon, os.path.join(out_dir, f"icon-{s}.png"))
+    else:
+        for s in (192, 512):
+            _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
+    head = ('<link rel=icon type="image/png" sizes="192x192" href="icon-192.png">'
+            '<link rel=icon type="image/png" href="icon.png">'
             '<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
             '<meta name=apple-mobile-web-app-title content="Volné kurty">'
