@@ -39,10 +39,11 @@ import requests
 # ---------------------------------------------------------------- KONFIGURACE
 REFRESH_MIN = 10          # obnova dat na pozadí (min)
 DAYS_AHEAD = 14           # kolik dní dopředu načítat (výchozí)
-MAX_WORKERS = 8           # kolik dotazů běží zároveň celkem
-PER_HOST = 3              # výchozí max. souběžných spojení na jeden web
-RETRIES = 3               # kolikrát zkusit den znovu při výpadku spojení
-MAX_FAILS_IN_ROW = 3      # po tolika neúspěšných dnech za sebou web v tomto kole vzdáme
+MAX_WORKERS = 8           # kolik dotazů běží zároveň celkem (napříč různými weby)
+PER_HOST = 2              # výchozí max. souběžných spojení na jeden web
+TIMEOUT = (8, 20)         # (connect, read) timeout v sekundách
+RETRIES = 2               # kolikrát zkusit den znovu při resetu spojení
+MAX_FAILS_IN_ROW = 2      # po tolika neúspěšných dnech za sebou web v tomto kole vzdáme
 GRID_STEP_MIN = 30        # řádek mřížky = 30 min
 GRID_DAY_FROM = "07:00"   # mřížka vždy ukáže aspoň tento rozsah (i bez volných termínů)
 GRID_DAY_TO = "22:00"
@@ -70,7 +71,7 @@ BIZZY = [
         "url": "https://xarena.e-rezervace.cz/Branch/pages/Schedule.faces",
         "service_id": "40106",        # výběr služby badminton
         "days_ahead": 14,
-        "parallel": 3,
+        "parallel": 1,                # 1 session + keep-alive šetří server i ViewState
         "cookie": "",
     },
     {
@@ -79,7 +80,7 @@ BIZZY = [
         "url": "https://badmintonlisen.e-rezervace.cz/Branch/pages/Schedule.faces",
         "service_id": "41439",        # výběr služby badminton
         "days_ahead": 14,
-        "parallel": 3,
+        "parallel": 1,
         "cookie": "",
     },
 ]
@@ -104,7 +105,7 @@ MEMBERZONE = {
     "url": "https://memberzone.cz/ivanovice/",
     "sport_name": "Badminton",
     "days_ahead": 14,
-    "parallel": 3,
+    "parallel": 1,         # 1 ASP.NET session místo 3 paralelních ViewState relací
 }
 
 # --- Memberzone Sportoviste.aspx (týdenní přehled volných začátků) – lze přidat další kluby
@@ -125,7 +126,7 @@ FIT4ALL = {
     "activity": "6",              # badminton
     "days_ahead": 14,
     "enabled": True,
-    "parallel": 3,
+    "parallel": 2,
 }
 
 # pořadí sloupců v mřížce + odkazy na mapy
@@ -140,7 +141,22 @@ _host_locks = {}
 def host_slot(host, n=PER_HOST):
     return _host_locks.setdefault(host, threading.BoundedSemaphore(n))
 
-NET_ERRORS = (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError)
+_CLIENT_POOL = {}
+_pool_lock = threading.Lock()
+
+def get_client(key, factory):
+    with _pool_lock:
+        c = _CLIENT_POOL.get(key)
+        if c is None:
+            c = _CLIENT_POOL[key] = factory()
+        return c
+
+def reset_client(key, factory):
+    with _pool_lock:
+        c = _CLIENT_POOL[key] = factory()
+        return c
+
+CONN_ERRORS = (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
 
 def _short(e):
     s = str(e)
@@ -150,31 +166,43 @@ def _short(e):
         return f"{m.group(1)} {m.group(2)}: {m.group(3)}{hint}"
     return (e.__class__.__name__ + ": " + s)[:200]
 
-def fetch_days(make_client, fetch, days, label, delay=0.0):
-    """Stáhne dny jedním klientem; při výpadku spojení opakuje, po MAX_FAILS_IN_ROW chybách skončí."""
-    client, out, errs = make_client(), [], []
+def fetch_days(client_key, make_client, fetch, items, label, delay=0.0, fmt_item=None):
+    """Stáhne dny znovupoužitým klientem; při timeoutu okamžitě přeskočí zbytek (šetrné k serveru)."""
+    client = get_client(client_key, make_client)
+    out, errs = [], []
     fails_in_row = 0
-    for i, d in enumerate(days):
+    for i, item in enumerate(items):
+        tag = fmt_item(item) if fmt_item else f"{item:%d.%m.}"
         ok = False
+        timed_out = False
         for attempt in range(1, RETRIES + 1):
             try:
-                out.append(fetch(client, d))
+                out.append(fetch(client, item))
                 ok = True
                 break
-            except NET_ERRORS as e:
+            except requests.Timeout as e:
+                reset_client(client_key, make_client)
+                rem = len(items) - i - 1
+                extra = f" – zbylých {rem} dní v tomto kole přeskočeno" if rem else ""
+                errs.append(f"{label} {tag}: {_short(e)}{extra}")
+                timed_out = True
+                break
+            except CONN_ERRORS as e:
                 if attempt == RETRIES:
-                    errs.append(f"{label} {d:%d.%m.}: {_short(e)} (po {RETRIES} pokusech)")
+                    errs.append(f"{label} {tag}: {_short(e)} (po {RETRIES} pokusech)")
                 else:
                     time.sleep(2.0 * attempt)
-                    client = make_client()
+                    client = reset_client(client_key, make_client)
             except Exception as e:
-                errs.append(f"{label} {d:%d.%m.}: {_short(e)}")
-                client = make_client()
+                errs.append(f"{label} {tag}: {_short(e)}")
+                client = reset_client(client_key, make_client)
                 break
+        if timed_out:
+            break
         fails_in_row = 0 if ok else fails_in_row + 1
-        if fails_in_row >= MAX_FAILS_IN_ROW and i + 1 < len(days):
-            errs.append(f"{label}: {MAX_FAILS_IN_ROW} dny za sebou selhaly – zbylých "
-                        f"{len(days) - i - 1} dní v tomto kole přeskočeno")
+        if fails_in_row >= MAX_FAILS_IN_ROW and i + 1 < len(items):
+            errs.append(f"{label}: {MAX_FAILS_IN_ROW} položky za sebou selhaly – zbylých "
+                        f"{len(items) - i - 1} v tomto kole přeskočeno")
             break
         if delay:
             time.sleep(delay)
@@ -201,44 +229,46 @@ def form_fields(html):
 
 # ---------------------------------------------------------------- ADAPTÉR REENIO
 class ReenioClient:
-    def __init__(self, venue, slug):
-        self.v, self.slug = venue, slug
+    def __init__(self, venue, default_slug=None):
+        self.v = venue
+        self.default_slug = default_slug or next(iter(venue["resources"].values()))[1]
         self.s = requests.Session()
         self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9"})
         self.version = "3248"
 
-    def page(self):
-        return f'{self.v["base"]}{self.v["section"]}/{self.slug}'
+    def page(self, slug=None):
+        return f'{self.v["base"]}{self.v["section"]}/{slug or self.default_slug}'
 
-    def _init_session(self):
-        r = self.s.get(self.page(), timeout=20)
+    def _init_session(self, slug=None):
+        r = self.s.get(self.page(slug), timeout=TIMEOUT)
         r.raise_for_status()
         m = re.search(r'reenio[-_]?version["\']?\s*[:=]\s*["\']?(\d+)', r.text, re.I)
         if m:
             self.version = m.group(1)
 
-    def _headers(self, date):
+    def _headers(self, slug, date):
         return {
             "accept": "application/json, text/plain, */*",
             "origin": self.v["base"],
-            "referer": f'{self.page()}/{date};viewMode=7-days',
+            "referer": f'{self.page(slug)}/{date};viewMode=7-days',
             "x-requested-with": "XMLHttpRequest",
             "x-reenio-version": self.version,
             "x-xsrf-token": self.s.cookies.get("XSRF-TOKEN", ""),
         }
 
-    def term_list(self, resource_id, date):
+    def term_list(self, resource_id, date, slug=None):
+        slug = slug or self.default_slug
         if "XSRF-TOKEN" not in self.s.cookies:
-            self._init_session()
+            self._init_session(slug)
         fields = {"date": date, "viewMode": "7-days", "page": 0,
                   "filter.pseudoTerm.resourceIds[0]": resource_id,
                   "includeColors": "false", "findNearestAvailable": "false"}
         files = {k: (None, str(v)) for k, v in fields.items()}
         url = self.v["base"] + "/cs/api/Term/List"
-        r = self.s.post(url, files=files, headers=self._headers(date), timeout=20)
+        r = self.s.post(url, files=files, headers=self._headers(slug, date), timeout=TIMEOUT)
         if r.status_code in (400, 401, 403):
-            self.s.cookies.clear(); self._init_session()
-            r = self.s.post(url, files=files, headers=self._headers(date), timeout=20)
+            self.s.cookies.clear(); self._init_session(slug)
+            r = self.s.post(url, files=files, headers=self._headers(slug, date), timeout=TIMEOUT)
         r.raise_for_status()
         return r.json()
 
@@ -270,6 +300,7 @@ class BizzyClient:
             self.s.cookies.set("JSESSIONID", self.c["cookie"], domain=self.host)
         self.view_state = None
         self.first_html = ""
+        self.initial_service_ok = False
 
     @staticmethod
     def _vs(html):
@@ -278,9 +309,14 @@ class BizzyClient:
         return m.group(1) if m else None
 
     def _learn_from_html(self, html):
+        self.initial_service_ok = False
         for m in re.finditer(r'<select[^>]*name="(scheduleNavigForm:j_id\d+)"(.*?)</select>', html, re.S):
-            if f'value="{self.c["service_id"]}"' in m.group(2):
+            body = m.group(2)
+            if f'value="{self.c["service_id"]}"' in body:
                 self.select_name = m.group(1)
+                opt = re.search(rf'<option\b[^>]*value="{re.escape(self.c["service_id"])}"[^>]*>', body)
+                opts = re.findall(r'<option\b', body, re.I)
+                self.initial_service_ok = bool(opt and ("selected" in opt.group(0).lower() or len(opts) == 1))
                 break
         extra = []
         cal = re.search(r'schedule_calendar.{0,3000}?A4J\.AJAX\.Submit\([^)]*?(scheduleNavigForm:j_id\d+)', html, re.S)
@@ -292,11 +328,21 @@ class BizzyClient:
                 self.modes.insert(0, item)
 
     def _init_session(self):
-        r = self.s.get(self.c["url"], timeout=20)
+        r = self.s.get(self.c["url"], timeout=TIMEOUT)
         r.raise_for_status()
         self.first_html = r.text
         self.view_state = self._vs(r.text)
         self._learn_from_html(r.text)
+
+    def _take_initial_for(self, date):
+        """Pokud úvodní GET už obsahuje rozvrh pro požadovaný den i sport, ušetří POST."""
+        if (self.first_html and self.initial_service_ok
+                and self._returned_date(self.first_html) == date
+                and self._has_schedule(self.first_html)):
+            html = self.first_html
+            self.first_html = ""
+            return html
+        return None
 
     @staticmethod
     def _returned_date(html):
@@ -320,7 +366,7 @@ class BizzyClient:
             "javax.faces.ViewState": self.view_state or "",
             submit_id: submit_id,
         }
-        r = self.s.post(self.c["url"], data=data, timeout=20, headers={
+        r = self.s.post(self.c["url"], data=data, timeout=TIMEOUT, headers={
             "Accept": "*/*", "Origin": self.origin, "Referer": self.c["url"],
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
         r.raise_for_status()
@@ -330,6 +376,10 @@ class BizzyClient:
     def fetch(self, date):
         if not self.view_state:
             self._init_session()
+        init_html = self._take_initial_for(date)
+        if init_html:
+            self.last_html = init_html
+            return date, init_html
         tried = []
         primary_html = None
         for mode in list(self.modes):
@@ -338,6 +388,11 @@ class BizzyClient:
             for fresh in (False, True):
                 if fresh:
                     self._new_session()
+                    self._init_session()
+                    init_html = self._take_initial_for(date)
+                    if init_html:
+                        self.last_html = init_html
+                        return date, init_html
                 html = self._post(post_date, sid)
                 if primary_html is None or self._has_schedule(html):
                     primary_html = html
@@ -357,8 +412,11 @@ class BizzyClient:
 class ViktoriaClient:
     def __init__(self, cfg=VIKTORIA):
         self.c = cfg
+        self._new_session()
+
+    def _new_session(self):
         self.s = requests.Session()
-        self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9", "Connection": "close"})
+        self.s.headers.update({"user-agent": UA, "accept-language": "cs,en;q=0.9"})
         self.csrf = None
         self.first_html = ""
 
@@ -371,7 +429,7 @@ class ViktoriaClient:
         return m.group(1) if m else None
 
     def _init_session(self):
-        r = self.s.get(self.c["base"] + "/timeline/day", timeout=20)
+        r = self.s.get(self.c["base"] + "/timeline/day", timeout=TIMEOUT)
         r.raise_for_status()
         self.first_html = r.text
         self.csrf = self._csrf(r.text)
@@ -383,7 +441,7 @@ class ViktoriaClient:
             return int(noon.replace(tzinfo=TZ).timestamp() * 1000)
         return int((noon - dt.timedelta(hours=1)).replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
 
-    def fetch(self, date):
+    def _post(self, date):
         if not self.csrf:
             self._init_session()
         data = []
@@ -392,10 +450,16 @@ class ViktoriaClient:
                 data.append((f"tc[{i}].s", "true"))
             data.append((f"_tc[{i}].s", "on"))
         data += [("criteriaTimestamp", str(self._ts(date))), ("_csrf", self.csrf or "")]
-        r = self.s.post(self.c["base"] + "/timeline/day", data=data, timeout=20, headers={
+        return self.s.post(self.c["base"] + "/timeline/day", data=data, timeout=TIMEOUT, headers={
             "Accept": "*/*", "Origin": self.c["base"], "Referer": self.c["base"] + "/timeline/day",
             "X-Ajax-call": "true", "X-Requested-With": "XMLHttpRequest",
             "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8"})
+
+    def fetch(self, date):
+        r = self._post(date)
+        if r.status_code in (401, 403):
+            self._new_session()
+            r = self._post(date)
         r.raise_for_status()
         self.csrf = self._csrf(r.text) or self.csrf
         return r.text
@@ -423,7 +487,7 @@ class MemberzoneClient:
     def _post(self, extra):
         f = form_fields(self.html)
         f.update(extra)
-        r = self.s.post(self.c["url"], data=f, timeout=30, headers={
+        r = self.s.post(self.c["url"], data=f, timeout=(8, 25), headers={
             "origin": "https://memberzone.cz", "referer": self.c["url"],
             "content-type": "application/x-www-form-urlencoded"})
         if r.status_code >= 500:
@@ -440,7 +504,7 @@ class MemberzoneClient:
         return None
 
     def _init_session(self):
-        r = self.s.get(self.c["url"], timeout=30)
+        r = self.s.get(self.c["url"], timeout=(8, 25))
         r.raise_for_status()
         self.first_html = self.html = r.text
         btn = self._sport_button(r.text, self.c["sport_name"])
@@ -486,18 +550,26 @@ class MemberzoneClient:
         if self.shown_date(self.html) == date and self.sport_html:
             return self.html
         self.tried = []
+        refreshed = False
+        idx = 0
         order = [self.variant] + [v for v in self.VARIANTS if v != self.variant]
-        for variant in order:
+        while idx < len(order):
+            variant = order[idx]
             try:
                 html = self._post(self._form(date, variant))
             except requests.HTTPError as e:
                 code = e.response.status_code if e.response is not None else "?"
                 self.tried.append(f"{variant} -> HTTP {code}")
                 self._new_session(); self._init_session()
+                if not refreshed:
+                    refreshed = True
+                    continue
+                idx += 1
                 continue
             got = self.shown_date(html)
             if got and got != date:
                 self.tried.append(f"{variant} -> den {got:%d.%m.}")
+                idx += 1
                 continue
             self.variant = variant
             return html
@@ -529,14 +601,14 @@ class SportovisteClient:
         f.update({"__EVENTTARGET": target, "__EVENTARGUMENT": ""})
         if my_date:
             f["myDate"] = my_date.isoformat()
-        r = self.s.post(self.c["url"], data=f, timeout=30, headers={
+        r = self.s.post(self.c["url"], data=f, timeout=(8, 25), headers={
             "origin": "https://memberzone.cz", "referer": self.c["url"],
             "content-type": "application/x-www-form-urlencoded"})
         r.raise_for_status()
         return r.text
 
     def fetch_all(self, until):
-        r = self.s.get(self.c["url"], timeout=30)
+        r = self.s.get(self.c["url"], timeout=(8, 25))
         r.raise_for_status()
         html = r.text
         self.pages = [html]
@@ -567,7 +639,7 @@ class Fit4AllClient:
         return f'{self.c["url"]}?date={date.isoformat()}&activity={self.c["activity"]}'
 
     def fetch(self, date):
-        r = self.s.get(self.day_url(date), timeout=20)
+        r = self.s.get(self.day_url(date), timeout=TIMEOUT)
         r.raise_for_status()
         return r.text
 
@@ -815,66 +887,99 @@ def _report(errs):
         with _lock:
             STATE["errors"].extend(errs)
 
-def _reenio_task(v, rid, court, slug, date):
+def _reenio_task(v):
+    today = dt.date.today()
+    items = [(rid, court, slug, (today + dt.timedelta(days=off)).isoformat())
+             for rid, (court, slug) in v["resources"].items()
+             for off in range(0, DAYS_AHEAD, 7)]
     def run():
-        with host_slot(v["base"]):
-            res, errs = fetch_days(lambda: ReenioClient(v, slug), lambda c, d: c.term_list(rid, date),
-                                   [dt.date.fromisoformat(date)], f'{v["name"]} {court}')
-        if errs:
-            raise RuntimeError(errs[0])
-        data = res[0]
+        with host_slot(v["base"], 1):
+            res, errs = fetch_days(
+                ("reenio", v["base"]),
+                lambda: ReenioClient(v),
+                lambda c, it: (it[1], it[2], c.term_list(it[0], it[3], it[2])),
+                items,
+                v["name"],
+                fmt_item=lambda it: f"{it[1]} {it[3]}",
+            )
+        _report(errs)
         def view(now):
             return [{**t, "venue": v["name"], "court": court,
                      "link": f'{v["base"]}{v["section"]}/{slug}/{t["start"][:10]};viewMode=7-days'}
-                    for t in parse_terms(data, now)]
+                    for court, slug, data in res for t in parse_terms(data, now)]
         return view
-    return (f'{v["name"]}|{rid}|{date}', run)
+    return (f'reenio|{v["name"]}', run)
 
-def _bizzy_task(cfg, days):
+def _bizzy_task(cfg, days, idx=0):
     host = urlparse(cfg["url"]).hostname or cfg["name"]
+    par = cfg.get("parallel", 1)
     def run():
-        with host_slot(host, cfg.get("parallel", PER_HOST)):
-            pages, errs = fetch_days(lambda: BizzyClient(cfg), lambda c, d: c.fetch(d), days, cfg["name"])
+        with host_slot(host, par):
+            pages, errs = fetch_days(
+                ("bizzy", cfg["name"], idx),
+                lambda: BizzyClient(cfg),
+                lambda c, d: c.fetch(d),
+                days,
+                cfg["name"],
+            )
         _report(errs)
         def view(now):
             return [{**t, "venue": cfg["name"], "link": cfg["url"]}
                     for d, html in pages for t in parse_xarena(html, now, d)]
         return view
-    return (f'bizzy|{cfg["name"]}|{days[0]}', run)
+    return (f'bizzy|{cfg["name"]}|{idx}', run)
 
-def _viktoria_task(days):
+def _viktoria_task(days, idx=0):
     def run():
         with host_slot("viktoria", VIKTORIA["parallel"]):
-            pages, errs = fetch_days(ViktoriaClient, lambda c, d: c.fetch(d), days,
-                                     VIKTORIA["name"], VIKTORIA.get("delay", 0))
+            pages, errs = fetch_days(
+                ("viktoria", idx),
+                ViktoriaClient,
+                lambda c, d: c.fetch(d),
+                days,
+                VIKTORIA["name"],
+                VIKTORIA.get("delay", 0),
+            )
         _report(errs)
         def view(now):
             return [{**t, "venue": VIKTORIA["name"], "link": VIKTORIA["base"] + "/timeline/day"}
                     for html in pages for t in parse_viktoria(html, now)]
         return view
-    return (f'viktoria|{days[0]}', run)
+    return (f'viktoria|{idx}', run)
 
-def _memberzone_task(days):
+def _memberzone_task(days, idx=0):
     def run():
         with host_slot("memberzone", MEMBERZONE["parallel"]):
-            pages, errs = fetch_days(MemberzoneClient, lambda c, d: (d, c.fetch(d)), days, MEMBERZONE["name"])
+            pages, errs = fetch_days(
+                ("memberzone", idx),
+                MemberzoneClient,
+                lambda c, d: (d, c.fetch(d)),
+                days,
+                MEMBERZONE["name"],
+            )
         _report(errs)
         def view(now):
             return [{**t, "venue": MEMBERZONE["name"], "link": MEMBERZONE["url"]}
                     for d, html in pages for t in parse_memberzone(html, now, d)]
         return view
-    return (f'memberzone|{days[0]}', run)
+    return (f'memberzone|{idx}', run)
 
 def _sportoviste_task(cfg):
     def run():
         until = dt.date.today() + dt.timedelta(days=cfg.get("days_ahead", DAYS_AHEAD))
-        with host_slot("memberzone", 3):
+        ckey = ("sportoviste", cfg["name"])
+        with host_slot("memberzone", 2):
             pages = None
             for attempt in range(1, RETRIES + 1):
                 try:
-                    pages = SportovisteClient(cfg).fetch_all(until)
+                    client = get_client(ckey, lambda: SportovisteClient(cfg))
+                    pages = client.fetch_all(until)
                     break
-                except NET_ERRORS:
+                except requests.Timeout:
+                    reset_client(ckey, lambda: SportovisteClient(cfg))
+                    raise
+                except CONN_ERRORS:
+                    reset_client(ckey, lambda: SportovisteClient(cfg))
                     if attempt == RETRIES:
                         raise
                     time.sleep(2.0 * attempt)
@@ -890,38 +995,41 @@ def _sportoviste_task(cfg):
         return view
     return (f'sportoviste|{cfg["name"]}', run)
 
-def _fit4all_task(days):
+def _fit4all_task(days, idx=0):
     def run():
         with host_slot("fit4all", FIT4ALL["parallel"]):
-            pages, errs = fetch_days(Fit4AllClient, lambda c, d: (d, c.fetch(d)), days, FIT4ALL["name"])
+            pages, errs = fetch_days(
+                ("fit4all", idx),
+                Fit4AllClient,
+                lambda c, d: (d, c.fetch(d)),
+                days,
+                FIT4ALL["name"],
+            )
         _report(errs)
-        fc = Fit4AllClient()
+        fc = get_client(("fit4all", 0), Fit4AllClient)
         def view(now):
             return [{**t, "venue": FIT4ALL["name"], "link": fc.day_url(d)}
                     for d, html in pages for t in parse_fit4all(html, now)]
         return view
-    return (f'fit4all|{days[0]}', run)
+    return (f'fit4all|{idx}', run)
 
 def build_tasks():
-    today = dt.date.today()
     tasks = []
     for v in VENUES:
-        for rid, (court, slug) in v["resources"].items():
-            for off in range(0, DAYS_AHEAD, 7):
-                tasks.append(_reenio_task(v, rid, court, slug, (today + dt.timedelta(days=off)).isoformat()))
+        tasks.append(_reenio_task(v))
     for cfg in BIZZY:
-        for ch in _chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", PER_HOST)):
-            tasks.append(_bizzy_task(cfg, ch))
+        for i, ch in enumerate(_chunks(_days(cfg.get("days_ahead", DAYS_AHEAD)), cfg.get("parallel", 1))):
+            tasks.append(_bizzy_task(cfg, ch, i))
     if VIKTORIA.get("enabled", True):
-        for ch in _chunks(_days(VIKTORIA["days_ahead"]), VIKTORIA["parallel"]):
-            tasks.append(_viktoria_task(ch))
-    for ch in _chunks(_days(MEMBERZONE["days_ahead"]), MEMBERZONE["parallel"]):
-        tasks.append(_memberzone_task(ch))
+        for i, ch in enumerate(_chunks(_days(VIKTORIA["days_ahead"]), VIKTORIA["parallel"])):
+            tasks.append(_viktoria_task(ch, i))
+    for i, ch in enumerate(_chunks(_days(MEMBERZONE["days_ahead"]), MEMBERZONE["parallel"])):
+        tasks.append(_memberzone_task(ch, i))
     for cfg in SPORTOVISTE:
         tasks.append(_sportoviste_task(cfg))
     if FIT4ALL.get("enabled", True):
-        for ch in _chunks(_days(FIT4ALL["days_ahead"]), FIT4ALL["parallel"]):
-            tasks.append(_fit4all_task(ch))
+        for i, ch in enumerate(_chunks(_days(FIT4ALL["days_ahead"]), FIT4ALL["parallel"])):
+            tasks.append(_fit4all_task(ch, i))
     return tasks
 
 _collect_lock = threading.Lock()
@@ -1457,7 +1565,7 @@ if __name__ == "__main__":
         print(f"Rozvrh v odpovědi ({BIZZY[idx]['name']}): {x._has_schedule(html)}, bloků: {n}")
     elif a.dump:
         v = VENUES[0]; rid, (court, slug) = next(iter(v["resources"].items()))
-        data = ReenioClient(v, slug).term_list(rid, dt.date.today().isoformat())
+        data = ReenioClient(v).term_list(rid, dt.date.today().isoformat(), slug)
         json.dump(data, open("reenio_dump.json", "w", encoding="utf-8"), ensure_ascii=False, indent=2)
         print("Uloženo do reenio_dump.json")
     elif a.cli:
