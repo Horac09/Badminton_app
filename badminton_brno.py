@@ -7,7 +7,7 @@ Volné kurty - přehled volných sportovišť (více měst a sportů)
   * Badminton Jehnice (Bizzy / e-rezervace.cz)
   * Centrum Viktoria (Clubspire timeline – Badminton, Squash, Beach)
   * Kuklenská (Clubspire timeline)
-  * Ivanovice (Memberzone – rozpis: Badminton, Stolní tenis)
+  * Ivanovice (Memberzone – rozpis: Badminton, Ping-pong)
   * Hala Sprint (Memberzone – Sportoviste.aspx)
   * Fit4All (online-rezervace?date=…&activity=…)
   * Club Classic (rezervace.clubclassic.cz/index.php?page=day_overview&id=…&date=…)
@@ -17,9 +17,9 @@ Spuštění:
     python badminton_brno.py                             # lokální web (http://localhost:8765)
     python badminton_brno.py --host 0.0.0.0              # web dostupný i z mobilu na stejné Wi-Fi
     python badminton_brno.py --cli                       # výpis volných slotů do konzole
-    python badminton_brno.py --cli --city brno --sport badminton
+    python badminton_brno.py --cli --city brno --sport pingpong
     python badminton_brno.py --export site               # statický web pro GitHub Pages (github.io)
-    python badminton_brno.py --dump-jehnice +1           # test stažení Badminton Jehnice
+    python badminton_brno.py --dump-memberzone +1 --sport pingpong
 """
 import argparse, json, os, re, threading, time, html as htmlmod, datetime as dt
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -116,7 +116,7 @@ BIZZY = [
         "city": "brno",
         "sport": "badminton",
         "name": "Badminton Jehnice",
-        "maps": "https://maps.app.goo.gl/jueqXMfZ6cvVLUox9",
+        "maps": "https://maps.app.goo.gl/ZSatWdDgwa9md1QAA",
         "url": "https://badminton-jehnice.e-rezervace.cz/Branch/pages/Schedule.faces",
         "service_id": "40001",
         "days_ahead": 14,
@@ -200,6 +200,7 @@ MEMBERZONE = [
         "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
         "url": "https://memberzone.cz/ivanovice/",
         "sport_name": "Badminton",
+        "sport_button": "BTN5",
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.25,
@@ -211,8 +212,8 @@ MEMBERZONE = [
         "name": "Ivanovice",
         "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
         "url": "https://memberzone.cz/ivanovice/",
-        "sport_name": "Stolní tenis",
-        "sport_type_id": "20",
+        "sport_name": "Ping-pong",
+        "sport_button": "BTN3",
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.25,
@@ -225,6 +226,7 @@ MEMBERZONE = [
         "maps": "https://maps.app.goo.gl/wHpfAQUA6p9YnEr79",
         "url": "https://memberzone.cz/ivanovice/",
         "sport_name": "Squash",
+        "sport_button": "BTN4",
         "days_ahead": 14,
         "parallel": 1,
         "delay": 0.25,
@@ -290,7 +292,7 @@ CLUBCLASSIC = [
         "city": "brno",
         "sport": "badminton",
         "name": "Club Classic",
-        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
         "url": "https://rezervace.clubclassic.cz/index.php",
         "activity_id": "29",          # zima 29 / léto 22 (client umí přepnout automaticky dle menu)
         "sport_label": "Badminton",
@@ -303,7 +305,7 @@ CLUBCLASSIC = [
         "city": "brno",
         "sport": "tenis",
         "name": "Club Classic",
-        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
         "url": "https://rezervace.clubclassic.cz/index.php",
         "activity_id": "28",          # zima 28 / léto 24
         "sport_label": "Tenis",
@@ -316,7 +318,7 @@ CLUBCLASSIC = [
         "city": "brno",
         "sport": "pingpong",
         "name": "Club Classic",
-        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
         "url": "https://rezervace.clubclassic.cz/index.php",
         "activity_id": "31",          # zima 31 / léto 20
         "sport_label": "Ping pong",
@@ -329,7 +331,7 @@ CLUBCLASSIC = [
         "city": "brno",
         "sport": "padel",
         "name": "Club Classic",
-        "maps": "https://maps.app.goo.gl/NdouyZBgHucbA6CB9",
+        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
         "url": "https://rezervace.clubclassic.cz/index.php",
         "activity_id": "33",          # zima 33 / léto 26
         "sport_label": "Paddle tenis",
@@ -337,6 +339,19 @@ CLUBCLASSIC = [
         "parallel": 1,
         "delay": 0.2,
         "enabled": True,
+    },
+    {
+        "city": "brno",
+        "sport": "beach",
+        "name": "Club Classic",
+        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
+        "url": "https://rezervace.clubclassic.cz/index.php",
+        "activity_id": "21",          # pouze letní sezóna (id=21)
+        "sport_label": "Beach volejbal",
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 0.2,
+        "enabled": False,
     },
 ]
 
@@ -434,24 +449,26 @@ def fetch_days(client_key, make_client, fetch, items, label, delay=0.0, fmt_item
 
 _RE_SCRIPT = re.compile(r"<script\b[^>]*>.*?</script>", re.S | re.I)
 _RE_INPUT = re.compile(r"<input\b[^>]*>", re.I)
-_RE_SELECT = re.compile(r'<select\b[^>]*name="([^"]+)"[^>]*>(.*?)</select>', re.S | re.I)
+_RE_BUTTON = re.compile(r"<button\b([^>]*)>(.*?)</button>", re.S | re.I)
+_RE_LINK = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.S | re.I)
+_RE_SELECT = re.compile(r'<select\b[^>]*name=["\']([^"\']+)["\'][^>]*>(.*?)</select>', re.S | re.I)
 
 def form_fields(html):
     """Všechna pole ASP.NET formuláře: <input> (kromě tlačítek) + <select> (vybraná hodnota)."""
     clean = _RE_SCRIPT.sub("", html)
     out = {}
     for tag in _RE_INPUT.findall(clean):
-        n = re.search(r'\bname="([^"]+)"', tag)
+        n = re.search(r'\bname=["\']([^"\']+)["\']', tag, re.I)
         if not n:
             continue
-        t = re.search(r'\btype="([^"]+)"', tag)
+        t = re.search(r'\btype=["\']([^"\']+)["\']', tag, re.I)
         if t and t.group(1).lower() in ("submit", "button", "image", "checkbox", "radio"):
             continue
-        v = re.search(r'\bvalue="([^"]*)"', tag)
+        v = re.search(r'\bvalue=["\']([^"\']*)["\']', tag, re.I)
         out[htmlmod.unescape(n.group(1))] = htmlmod.unescape(v.group(1)) if v else ""
     for m in _RE_SELECT.finditer(clean):
-        opts = re.findall(r'<option\b([^>]*)value="([^"]*)"', m.group(2))
-        sel = [v for a, v in opts if "selected" in a] or [v for a, v in opts[:1]]
+        opts = re.findall(r'<option\b([^>]*)value=["\']([^"\']*)["\']', m.group(2), re.I)
+        sel = [v for a, v in opts if "selected" in a.lower()] or [v for a, v in opts[:1]]
         if sel:
             out[htmlmod.unescape(m.group(1))] = htmlmod.unescape(sel[0])
     return out
@@ -751,9 +768,11 @@ class MemberzoneClient:
 
     def __init__(self, cfg=None):
         self.c = cfg or MEMBERZONE[0]
-        self.variant = self._known_variants.get(self.c["url"], self.VARIANTS[0])
+        vkey = (self.c["url"], self.c.get("sport_name", ""))
+        self.variant = self._known_variants.get(vkey, self.VARIANTS[0])
         self.tried = []
         self.last_error_html = ""
+        self.sport_action = ""
         self._new_session()
 
     def _new_session(self):
@@ -776,53 +795,123 @@ class MemberzoneClient:
         return r.text
 
     @staticmethod
-    def _sport_button(html, sport):
+    def _postback_pair(s):
+        m = re.search(r"__doPostBack\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]*)['\"]\s*\)", htmlmod.unescape(s or ""))
+        return (m.group(1), m.group(2)) if m else None
+
+    @staticmethod
+    def _has_schedule(html):
+        return bool(re.search(r'id=["\'][^"\']*RADEK_DAY_\d+["\']', html or "", re.I))
+
+    @classmethod
+    def _sport_post_params(cls, html, sport, sport_button=""):
+        clean = _RE_SCRIPT.sub("", html)
         want = re.sub(r"\s+", " ", (sport or "")).strip().lower()
-        found_vals = []
-        for tag in _RE_INPUT.findall(html):
-            if not re.search(r'\btype=["\']?submit\b', tag, re.I):
+        want_btn = (sport_button or "").strip()
+        controls = []  # (name, label, params_dict, desc)
+
+        for tag in _RE_INPUT.findall(clean):
+            tm = re.search(r'\btype=["\']?([a-zA-Z]+)', tag, re.I)
+            itype = tm.group(1).lower() if tm else "text"
+            if itype not in ("submit", "button", "image"):
                 continue
-            nm = re.search(r'\bname=["\']([^"\']+)["\']', tag)
-            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', tag)
-            if not (nm and vm):
+            nm = re.search(r'\bname=["\']([^"\']+)["\']', tag, re.I)
+            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', tag, re.I)
+            ttm = re.search(r'\btitle=["\']([^"\']*)["\']', tag, re.I)
+            ocm = re.search(r'\bonclick=["\']([^"\']*)["\']', tag, re.I)
+            name = htmlmod.unescape(nm.group(1)) if nm else ""
+            val = htmlmod.unescape(vm.group(1)) if vm else ""
+            title = htmlmod.unescape(ttm.group(1)) if ttm else ""
+            oc = ocm.group(1) if ocm else ""
+            label = val or title
+            pb = cls._postback_pair(oc)
+            if pb:
+                params = {"__EVENTTARGET": pb[0], "__EVENTARGUMENT": pb[1]}
+                desc = f"input[{itype}] __doPostBack({pb[0]!r}, {pb[1]!r}) -> {label!r}"
+            elif name and itype == "image":
+                params = {"__EVENTTARGET": "", "__EVENTARGUMENT": "", f"{name}.x": "1", f"{name}.y": "1"}
+                desc = f"input[image] {name} -> {label!r}"
+            elif name:
+                params = {"__EVENTTARGET": "", "__EVENTARGUMENT": "", name: val}
+                desc = f"input[{itype}] {name}={val!r}"
+            else:
                 continue
-            raw_val = htmlmod.unescape(vm.group(1))
-            norm_val = re.sub(r"\s+", " ", raw_val).strip().lower()
-            found_vals.append(raw_val)
-            if norm_val == want:
-                return nm.group(1), raw_val, found_vals
-        for tag in _RE_INPUT.findall(html):
-            if not re.search(r'\btype=["\']?submit\b', tag, re.I):
+            controls.append((name, label, params, desc))
+
+        for m in _RE_BUTTON.finditer(clean):
+            attrs, inner = m.groups()
+            nm = re.search(r'\bname=["\']([^"\']+)["\']', attrs, re.I)
+            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', attrs, re.I)
+            ocm = re.search(r'\bonclick=["\']([^"\']*)["\']', attrs, re.I)
+            name = htmlmod.unescape(nm.group(1)) if nm else ""
+            val = htmlmod.unescape(vm.group(1)) if vm else ""
+            oc = ocm.group(1) if ocm else ""
+            label = _clean_txt(inner) or val
+            pb = cls._postback_pair(oc)
+            if pb:
+                params = {"__EVENTTARGET": pb[0], "__EVENTARGUMENT": pb[1]}
+                desc = f"button __doPostBack({pb[0]!r}, {pb[1]!r}) -> {label!r}"
+            elif name:
+                params = {"__EVENTTARGET": "", "__EVENTARGUMENT": "", name: val or label}
+                desc = f"button {name}={val or label!r}"
+            else:
                 continue
-            nm = re.search(r'\bname=["\']([^"\']+)["\']', tag)
-            vm = re.search(r'\bvalue=["\']([^"\']*)["\']', tag)
-            if not (nm and vm):
+            controls.append((name, label, params, desc))
+
+        for m in _RE_LINK.finditer(clean):
+            attrs, inner = m.groups()
+            hm = re.search(r'\bhref=["\']([^"\']*)["\']', attrs, re.I)
+            ocm = re.search(r'\bonclick=["\']([^"\']*)["\']', attrs, re.I)
+            href = hm.group(1) if hm else ""
+            oc = ocm.group(1) if ocm else ""
+            pb = cls._postback_pair(href) or cls._postback_pair(oc)
+            if not pb:
                 continue
-            raw_val = htmlmod.unescape(vm.group(1))
-            if want and want in re.sub(r"\s+", " ", raw_val).strip().lower():
-                return nm.group(1), raw_val, found_vals
-        return None, None, found_vals
+            label = _clean_txt(inner)
+            params = {"__EVENTTARGET": pb[0], "__EVENTARGUMENT": pb[1]}
+            desc = f"a __doPostBack({pb[0]!r}, {pb[1]!r}) -> {label!r}"
+            controls.append(("", label, params, desc))
+
+        found_labels = [f"{lbl} ({nm})" if nm else lbl for nm, lbl, _, _ in controls if lbl]
+        if want_btn:
+            for nm, lbl, params, desc in controls:
+                if nm == want_btn:
+                    return params, desc, found_labels
+        if want:
+            for nm, lbl, params, desc in controls:
+                if re.sub(r"\s+", " ", lbl).strip().lower() == want:
+                    return params, desc, found_labels
+            for nm, lbl, params, desc in controls:
+                if want in re.sub(r"\s+", " ", lbl).strip().lower():
+                    return params, desc, found_labels
+        return None, "", found_labels
 
     def _init_session(self):
         r = self.s.get(self.c["url"], timeout=(8, 25))
         r.raise_for_status()
         self.first_html = self.html = r.text
-        btn, val, found = self._sport_button(r.text, self.c["sport_name"])
-        tid = str(self.c.get("sport_type_id") or "")
-        if btn:
-            self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", btn: val})
-        elif tid and "ID_TYP_SPORTOVISTE" in form_fields(r.text):
-            self._post({"__EVENTTARGET": "", "__EVENTARGUMENT": "", "ID_TYP_SPORTOVISTE": tid})
-        else:
+        params, desc, found = self._sport_post_params(
+            r.text, self.c["sport_name"], self.c.get("sport_button", "")
+        )
+        if not params:
             raise RuntimeError(f"sport „{self.c['sport_name']}“ nebyl na stránce nalezen "
-                               f"(tlačítka: {', '.join(found) or 'žádná'})")
+                               f"(tlačítka/odkazy: {', '.join(found) or 'žádné'})")
+        self.sport_action = desc
+        self._post(params)
         self.sport_html = self.html
+        if not self._has_schedule(self.html):
+            raise RuntimeError(
+                f"po výběru sportu „{self.c['sport_name']}“ ({self.sport_action}) stránka nevrátila tabulku rozpisu"
+            )
 
     @staticmethod
     def shown_date(html):
-        m = (re.search(r'name="ASPxFormLayout2\$Datepicker2"[^>]*value="(\d{1,2})\.(\d{1,2})\.(\d{4})"', html) or
-             re.search(r'name="DATUM_HF"[^>]*value="(\d{1,2})\.(\d{1,2})\.(\d{4})"', html))
-        return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1))) if m else None
+        for field in (r"ASPxFormLayout2\$Datepicker2", r"DATUM_HF"):
+            m = (re.search(rf'name=["\']{field}["\'][^>]*value=["\'](\d{{1,2}})\.(\d{{1,2}})\.(\d{{4}})["\']', html, re.I) or
+                 re.search(rf'value=["\'](\d{{1,2}})\.(\d{{1,2}})\.(\d{{4}})["\'][^>]*name=["\']{field}["\']', html, re.I))
+            if m:
+                return dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        return None
 
     @staticmethod
     def error_title(html):
@@ -853,12 +942,13 @@ class MemberzoneClient:
     def fetch(self, date):
         if not self.html:
             self._init_session()
-        if self.shown_date(self.html) == date and self.sport_html:
+        if self.shown_date(self.html) == date and self._has_schedule(self.html):
             return self.html
         self.tried = []
         refreshed = False
         idx = 0
-        first_v = self._known_variants.get(self.c["url"], self.variant)
+        vkey = (self.c["url"], self.c.get("sport_name", ""))
+        first_v = self._known_variants.get(vkey, self.variant)
         order = [first_v] + [v for v in self.VARIANTS if v != first_v]
         while idx < len(order):
             variant = order[idx]
@@ -874,12 +964,12 @@ class MemberzoneClient:
                 idx += 1
                 continue
             got = self.shown_date(html)
-            if got and got != date:
-                self.tried.append(f"{variant} -> den {got:%d.%m.}")
+            if (got and got != date) or not self._has_schedule(html):
+                self.tried.append(f"{variant} -> den {got:%d.%m.}" if got else f"{variant} -> bez rozpisu")
                 idx += 1
                 continue
             self.variant = variant
-            self._known_variants[self.c["url"]] = variant
+            self._known_variants[vkey] = variant
             return html
         detail = self.error_title(self.last_error_html)
         raise RuntimeError(f"Memberzone neukázal {date:%d.%m.%Y} (zkoušeno: {'; '.join(self.tried)})"
@@ -1178,25 +1268,51 @@ def parse_clubspire(html, now=None, block=None):
 parse_viktoria = parse_clubspire
 
 # ---------------------------------------------------------------- PARSER Memberzone rozpis (Ivanovice)
-_MZ_ROW = re.compile(r'<tr id="[^"]*RADEK_DAY_\d+"[^>]*>\s*<td[^>]*class="color_tmava_bcg">([^<]+)</td>(.*?)</tr>', re.S)
-_MZ_CELL = re.compile(r'<td id="[^"]*_(\d{3})(\d{2})(\d{2})" colspan="(\d+)">\s*<input\b([^>]*)>', re.S)
+_MZ_ROW = re.compile(r'<tr\b[^>]*id=["\'][^"\']*RADEK_DAY_\d+["\'][^>]*>\s*<t[dh]\b[^>]*>(.*?)</t[dh]>(.*?)</tr>', re.S | re.I)
+_MZ_TD = re.compile(r'<td\b([^>]*)>(.*?)</td>', re.S | re.I)
 
-def parse_memberzone(html, now=None, day=None, first_hour=6):
+def _mz_first_hour(html, default=6):
+    hrs = [int(h) for h in re.findall(r'<t[hd]\b[^>]*colspan=["\']?4["\']?[^>]*>\s*(\d{1,2})(?::00)?\s*</t[hd]>', html, re.I)
+           if 0 <= int(h) <= 12]
+    return min(hrs) if hrs else default
+
+def parse_memberzone(html, now=None, day=None, first_hour=None):
+    if not html:
+        return []
     now = (now or dt.datetime.now()).replace(second=0, microsecond=0)
-    m = re.search(r'name="DATUM_HF"[^>]*value="(\d{1,2})\.(\d{1,2})\.(\d{4})"', html)
-    if m:
-        day = dt.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+    parsed_day = MemberzoneClient.shown_date(html)
+    if parsed_day:
+        day = parsed_day
     if day is None:
         return []
+    if first_hour is None:
+        first_hour = _mz_first_hour(html, 6)
+    day_start = dt.datetime.combine(day, dt.time(0, 0))
     out = []
-    for court, row in _MZ_ROW.findall(html):
-        for _, hidx, q, span, attrs in _MZ_CELL.findall(row):
-            b0 = dt.datetime.combine(day, dt.time(first_hour + int(hidx) - 1, (int(q) - 1) * 15))
+    for court_html, row in _MZ_ROW.findall(html):
+        court = _clean_txt(court_html)
+        if not court:
+            continue
+        for td_attrs, td_inner in _MZ_TD.findall(row):
+            # ID buňky končí na: {ID_KURT}{HH_IDX:02d}{QQ_IDX:02d} (poslední 4 číslice = hodina + čtvrthodina)
+            idm = re.search(r'\bid=["\'][^"\']*_\d+(\d{2})(\d{2})["\']', td_attrs, re.I)
+            if not idm:
+                continue
+            hidx, q = int(idm.group(1)), int(idm.group(2))
+            if not (1 <= hidx <= 24 and 1 <= q <= 4):
+                continue
+            csm = re.search(r'\bcolspan=["\']?(\d+)', td_attrs, re.I)
+            span = int(csm.group(1)) if csm else 1
+            b0 = day_start + dt.timedelta(hours=first_hour + hidx - 1, minutes=(q - 1) * 15)
             if b0 < now:
                 continue
-            block = int(span) * 15
-            free = "disabled" not in attrs and 'class="btnrez"' in attrs
-            out.append({"court": court.strip(), "start": b0.strftime("%Y-%m-%d %H:%M"),
+            block = span * 15
+            inp = re.search(r'<(?:input|button|a)\b([^>]*)>', td_inner, re.I)
+            attrs = inp.group(1) if inp else ""
+            free = (bool(attrs)
+                    and "disabled" not in attrs.lower()
+                    and bool(re.search(r'\bclass=["\'][^"\']*\bbtnrez\b', attrs, re.I)))
+            out.append({"court": court, "start": b0.strftime("%Y-%m-%d %H:%M"),
                         "end": (b0 + dt.timedelta(minutes=block)).strftime("%Y-%m-%d %H:%M"),
                         "free": free, "opens": None, "price": None, "block": block})
     return out
@@ -2410,14 +2526,19 @@ if __name__ == "__main__":
         html = ""
         try:
             html = mz.fetch(d)
-            print(f"OK ({mz_cfg['sport_name']}) – funkční varianta: {mz.variant}")
+            print(f"OK ({mz_cfg['sport_name']}) – akce: {mz.sport_action}; varianta: {mz.variant}")
         except Exception as e:
             print("POZOR:", e)
+        if mz.first_html:
+            open("memberzone_init.html", "w", encoding="utf-8").write(mz.first_html)
         if mz.last_error_html:
             open("memberzone_error.html", "w", encoding="utf-8").write(mz.last_error_html)
         open("memberzone_dump.html", "w", encoding="utf-8").write(html)
         sl = parse_memberzone(html, dt.datetime(2000, 1, 1), d) if html else []
-        print(f"Zobrazený den {mz.shown_date(html) if html else '–'}; bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}")
+        courts = sorted({s["court"] for s in sl}, key=_court_key)
+        print(f"Tabulka rozpisu: {mz._has_schedule(html)}; první hodina: {_mz_first_hour(html) if html else '–'}; "
+              f"zobrazený den: {mz.shown_date(html) if html else '–'}; "
+              f"bloků: {len(sl)}, volných: {sum(s['free'] for s in sl)}, kurty: {', '.join(courts) or '–'}")
     elif a.dump_kuklenska:
         _dump_clubspire(next(c for c in CLUBSPIRE if c["name"] == "Kuklenská"),
                         _parse_day(a.dump_kuklenska), "kuklenska_dump.html")
