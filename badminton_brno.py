@@ -2600,8 +2600,8 @@ document.addEventListener('DOMContentLoaded',function(){
 </script>"""
 
 EXPORT_SW = """
-const C='volne-kurty-v2';
-self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon-192.png','icon-512.png'])))});
+const C='volne-kurty-v3';
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon.png'])))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
   e.respondWith(fetch(e.request).then(r=>{const k=r.clone();caches.open(C).then(c=>c.put(e.request,k));return r})
@@ -2661,17 +2661,13 @@ def export_site(out_dir):
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
     src_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
     if os.path.isfile(src_icon):
-        for s in (192, 512):
-            _copy_icon(src_icon, os.path.join(out_dir, f"icon-{s}.png"))
-    else:
-        for s in (192, 512):
-            _icon_png(os.path.join(out_dir, f"icon-{s}.png"), s)
-    head = ('<link rel=icon type="image/png" sizes="192x192" href="icon-192.png">'
-            '<link rel=icon type="image/png" href="icon.png">'
+        shutil.copyfile(src_icon, os.path.join(out_dir, "icon.png"))
+
+    head = ('<link rel=icon type="image/png" href="icon.png">'
             '<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
             '<meta name=apple-mobile-web-app-title content="Volné kurty">'
-            '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon-192.png">')
+            '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon.png">')
     html = PAGE % {**_common_i18n(),
                    "head": head, "css": css, "theme": THEME_JS,
                    "status": f'{_t("Aktualizováno", "Updated")} {upd}',
@@ -2686,8 +2682,7 @@ def export_site(out_dir):
     json.dump({"name": "Volné kurty – přehled sportovišť", "short_name": "Volné kurty",
                "start_url": "./", "display": "standalone", "background_color": "#0f1418",
                "theme_color": "#16a34a",
-               "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
-                         {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"}]},
+               "icons": [{"src": "icon.png", "sizes": "any", "type": "image/png"}]},
               open(os.path.join(out_dir, "manifest.webmanifest"), "w", encoding="utf-8"), ensure_ascii=False)
     open(os.path.join(out_dir, "sw.js"), "w", encoding="utf-8").write(EXPORT_SW)
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
