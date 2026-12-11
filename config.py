@@ -287,7 +287,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.5,
-        "enabled": False,
+        "enabled": True,
     },
     {
         "city": "brno",
@@ -300,7 +300,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.5,
-        "enabled": False,
+        "enabled": True,
     },
     {
         "city": "brno",
@@ -313,7 +313,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.5,
-        "enabled": False,
+        "enabled": True,
     },
     {
         "city": "brno",
@@ -326,7 +326,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.5,
-        "enabled": False,
+        "enabled": True,
     },
     {
         "city": "brno",
@@ -339,7 +339,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.5,
-        "enabled": False,
+        "enabled": True,
     },
 ]
 
