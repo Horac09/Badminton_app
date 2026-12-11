@@ -25,7 +25,8 @@ class ClubClassicClient:
     def __init__(self, cfg=None):
         self.c = cfg or CLUBCLASSIC[0]
         u = urlparse(self.c["url"])
-        self.root_url = f"{u.scheme}://{u.netloc}/"
+        self.host_key = f"{u.scheme}://{u.netloc}"
+        self.entry_url = self.c["url"]  # https://rezervace.clubclassic.cz/index.php
         key = (self.c["url"], self.c.get("sport_label", ""))
         self.activity_id = self._resolved_ids.get(key) or str(self.c["activity_id"])
         self._checked_menu = False
@@ -34,7 +35,7 @@ class ClubClassicClient:
 
     def _init_shared_state(self, reset=False):
         with self._shared_lock:
-            st = self._shared_sessions.get(self.root_url)
+            st = self._shared_sessions.get(self.host_key)
             if st is None or reset:
                 s = requests.Session()
                 s.headers.update({
@@ -50,12 +51,12 @@ class ClubClassicClient:
                 st = {
                     "session": s,
                     "initialized": False,
-                    "last_url": self.root_url,
+                    "last_url": self.entry_url,
                     "use_curl": False,
                     "cookie_file": None,
                     "last_req_ts": 0.0,
                 }
-                self._shared_sessions[self.root_url] = st
+                self._shared_sessions[self.host_key] = st
             self._st = st
 
     def day_url(self, date):
