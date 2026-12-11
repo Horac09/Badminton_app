@@ -28,8 +28,14 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install requests tzdata pillow
-      - run: python badminton_brno.py --export site    # ikony z icon.png vyrobí skript sám
+      - run: pip install requests tzdata pillow patchright
+      - name: Cache Patchright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: patchright-${{ runner.os }}-chromium
+      - run: python -m patchright install --with-deps chromium
+      - run: xvfb-run -a python badminton_brno.py --export site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
