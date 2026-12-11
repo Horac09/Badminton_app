@@ -47,7 +47,10 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "image/png")
                 self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.wfile.write(page.encode())
+                except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                    pass
                 return
 
         q = parse_qs(u.query)
@@ -140,7 +143,10 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(page.encode())
+        try:
+            self.wfile.write(page.encode())
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass
 
 
 class Server(ThreadingMixIn, HTTPServer):
