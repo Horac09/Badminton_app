@@ -13,7 +13,7 @@ Volné kurty - přehled volných sportovišť (více měst a sportů)
   * Club Classic (rezervace.clubclassic.cz/index.php?page=day_overview&id=…&date=…)
 
 Spuštění:
-    pip install requests tzdata
+    pip install requests tzdata pillow
     python badminton_brno.py                             # lokální web (http://localhost:8765)
     python badminton_brno.py --host 0.0.0.0              # web dostupný i z mobilu na stejné Wi-Fi
     python badminton_brno.py --cli                       # výpis volných slotů do konzole
@@ -21,30 +21,49 @@ Spuštění:
     python badminton_brno.py --export site               # statický web pro GitHub Pages (github.io)
     python badminton_brno.py --dump-memberzone +1 --sport pingpong
 """
-import argparse, json, os, re, subprocess, tempfile, threading, time, html as htmlmod, datetime as dt
+import argparse, json, os, re, shutil, struct, subprocess, tempfile, threading, time, html as htmlmod, datetime as dt
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs, urlencode
 import requests
-import shutil
 
-def _copy_icon(src_path, dst_path):
+def _prepare_icons(src_icon, out_dir):
+    """Připraví ikony pro PWA výhradně ze zdrojového souboru icon.png."""
+    if not os.path.isfile(src_icon):
+        return [], "#079948"
+    bg_hex = "#079948"
     try:
         from PIL import Image
-        sz = int(re.search(r"-(\d+)\.png$", dst_path).group(1))
-        im = Image.open(src_path).convert("RGBA").resize((sz, sz), Image.Resampling.LANCZOS)
-        im.save(dst_path)
-        return True
+        im = Image.open(src_icon).convert("RGBA")
+        bg = im.getpixel((0, 0))
+        bg_hex = f"#{bg[0]:02x}{bg[1]:02x}{bg[2]:02x}"
+        icons = []
+        for sz in (192, 512):
+            fname = f"icon-{sz}.png"
+            canvas = Image.new("RGBA", (sz, sz), bg)
+            inner = int(round(sz * 0.82))
+            resized = im.resize((inner, inner), Image.Resampling.LANCZOS)
+            off = (sz - inner) // 2
+            canvas.paste(resized, (off, off), resized)
+            canvas.save(os.path.join(out_dir, fname))
+            icons.append({"src": fname, "sizes": f"{sz}x{sz}", "type": "image/png", "purpose": "any maskable"})
+        return icons, bg_hex
     except Exception:
-        shutil.copyfile(src_path, dst_path)
-        return True
+        shutil.copyfile(src_icon, os.path.join(out_dir, "icon.png"))
+        sizes = "512x512"
+        with open(src_icon, "rb") as f:
+            hdr = f.read(24)
+        if hdr[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", hdr[16:24])
+            sizes = f"{w}x{h}"
+        return [{"src": "icon.png", "sizes": sizes, "type": "image/png", "purpose": "any maskable"}], bg_hex
 
 # ---------------------------------------------------------------- KONFIGURACE
 BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/horac09"  # prázdné "" = tlačítko se skryje
 
 REFRESH_MIN = 15              # obnova dat na pozadí (min)
-NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypít)
+NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypnout)
 MANUAL_COOLDOWN_SEC = 60      # minimální rozestup mezi ručním kliknutím na Obnovit
 DAYS_AHEAD = 14               # kolik dní dopředu načítat (výchozí)
 MAX_WORKERS = 8               # max. souběžných vláken napříč různými servery (1 doména = vždy max 1 spojení)
@@ -311,7 +330,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.0,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "city": "brno",
@@ -324,7 +343,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.0,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "city": "brno",
@@ -337,7 +356,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.0,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "city": "brno",
@@ -350,7 +369,7 @@ CLUBCLASSIC = [
         "days_ahead": 14,
         "parallel": 1,
         "delay": 1.0,
-        "enabled": True,
+        "enabled": False,
     },
     {
         "city": "brno",
@@ -2361,7 +2380,6 @@ def _venue_errors(errs, city, sport):
     out = {}
     venues = venues_for(city, sport)
     for e in errs or []:
-        # Kontrola, zda chyba patří do zvoleného města/sportu (pokud je v textu uvedeno "(city/sport)")
         m = re.search(r"\(([a-z]+)/([a-z]+)\)", e)
         if m and (m.group(1) != city or m.group(2) != sport):
             continue
@@ -2375,7 +2393,6 @@ def _errs_html(errs):
         return ""
     grouped = {}
     for e in errs:
-        # Extrahuje název haly (a případně sport v závorce) před dvojtečkou
         head = e.split(":", 1)[0].strip()
         head = re.sub(r"\s+\d{1,2}\.\d{1,2}\.$", "", head)
         reason = _human_err_reason(e)
@@ -2501,23 +2518,6 @@ class Server(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
 # ---------------------------------------------------------------- EXPORT (statická PWA pro GitHub Pages)
-def _icon_png(path, size):
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-    except ImportError:
-        return False
-    img = Image.new("RGB", (size, size), (22, 163, 74))
-    d = ImageDraw.Draw(img)
-    try:
-        font = ImageFont.truetype("DejaVuSans-Bold.ttf", int(size * 0.42))
-    except OSError:
-        font = ImageFont.load_default()
-    box = d.textbbox((0, 0), "VK", font=font)
-    d.text(((size - (box[2] - box[0])) / 2 - box[0], (size - (box[3] - box[1])) / 2 - box[1]),
-           "VK", fill="white", font=font)
-    img.save(path)
-    return True
-
 EXPORT_JS = """<script>
 var CUR_CITY='brno', CUR_SPORT='badminton', CUR_DAY='';
 function updateView(){
@@ -2551,7 +2551,6 @@ function hidePast(){
   var now=new Date(),p=function(n){return String(n).padStart(2,'0');};
   var today=now.getFullYear()+'-'+p(now.getMonth()+1)+'-'+p(now.getDate());
   var hm=p(now.getHours())+':'+p(now.getMinutes());
-  var prevHm=p(now.getHours())+':'+(now.getMinutes()>=30?'30':'00');
 
   // 1. Skrýt v denní liště dny, které už skončily (např. předchozí den po půlnoci)
   var firstValidDay='';
@@ -2565,13 +2564,27 @@ function hidePast(){
     updateView();
   }
 
-  // 2. Skrýt všechny uplynulé časy dneška (i druhou půlhodinu hodinového bloku)
+  // 2. Skrýt uplynulé časy dneška se zachováním sloupců u 60min bloků (rowspan=2)
   document.querySelectorAll('.day[data-d="'+today+'"] tr[data-t]').forEach(function(r){
-    var t=r.dataset.t;
-    var hide=t<hm;
-    // Pokud je např. 19:35, skryje i řádek 19:30, pokud v něm nezačíná nový 30min blok
-    if(!hide&&t===prevHm&&t<hm) hide=true;
-    r.hidden=hide;
+    if(r.hidden) return;
+    if(r.dataset.t<hm){
+      var nxt=r.nextElementSibling;
+      if(nxt&&!nxt.hidden){
+        var tbl=r.closest('table');
+        var venues=Array.from(tbl.querySelectorAll('th[data-venue]')).map(function(th){return th.dataset.venue;});
+        r.querySelectorAll('td[rowspan="2"]').forEach(function(td){
+          td.removeAttribute('rowspan');
+          var blk=td.querySelector('.blk.hr');
+          if(blk) blk.classList.remove('hr');
+          var idx=venues.indexOf(td.dataset.venue);
+          var ref=Array.from(nxt.querySelectorAll('td[data-venue]')).find(function(c){
+            return venues.indexOf(c.dataset.venue)>idx;
+          });
+          nxt.insertBefore(td,ref||null);
+        });
+      }
+      r.hidden=true;
+    }
   });
 }
 document.addEventListener('DOMContentLoaded',function(){
@@ -2600,8 +2613,9 @@ document.addEventListener('DOMContentLoaded',function(){
 </script>"""
 
 EXPORT_SW = """
-const C='volne-kurty-v3';
-self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(['./','index.html','manifest.webmanifest','icon.png'])))});
+const C='volne-kurty-v5';
+const ASSETS=%s;
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(ASSETS)))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
   e.respondWith(fetch(e.request).then(r=>{const k=r.clone();caches.open(C).then(c=>c.put(e.request,k));return r})
@@ -2660,14 +2674,14 @@ def export_site(out_dir):
     hide_attr = "" if first_has_v else " hidden"
     css = CSS + ".v-later{display:none}.showlater .v-later{display:block}.showlater .v-now{display:none}"
     src_icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
-    if os.path.isfile(src_icon):
-        shutil.copyfile(src_icon, os.path.join(out_dir, "icon.png"))
+    icons, bg_hex = _prepare_icons(src_icon, out_dir)
+    primary_icon = icons[0]["src"] if icons else "icon.png"
 
-    head = ('<link rel=icon type="image/png" href="icon.png">'
+    head = (f'<link rel=icon type="image/png" href="{primary_icon}">'
             '<meta name=apple-mobile-web-app-capable content=yes>'
             '<meta name=apple-mobile-web-app-status-bar-style content=black-translucent>'
             '<meta name=apple-mobile-web-app-title content="Volné kurty">'
-            '<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="icon.png">')
+            f'<link rel=manifest href="manifest.webmanifest"><link rel=apple-touch-icon href="{primary_icon}">')
     html = PAGE % {**_common_i18n(),
                    "head": head, "css": css, "theme": THEME_JS,
                    "status": f'{_t("Aktualizováno", "Updated")} {upd}',
@@ -2679,12 +2693,17 @@ def export_site(out_dir):
                    "hide_controls": hide_attr,
                    "body": "".join(panels), "errs": _errs_html(errs), "script": EXPORT_JS}
     open(os.path.join(out_dir, "index.html"), "w", encoding="utf-8").write(html)
-    json.dump({"name": "Volné kurty – přehled sportovišť", "short_name": "Volné kurty",
-               "start_url": "./", "display": "standalone", "background_color": "#0f1418",
-               "theme_color": "#16a34a",
-               "icons": [{"src": "icon.png", "sizes": "any", "type": "image/png"}]},
-              open(os.path.join(out_dir, "manifest.webmanifest"), "w", encoding="utf-8"), ensure_ascii=False)
-    open(os.path.join(out_dir, "sw.js"), "w", encoding="utf-8").write(EXPORT_SW)
+    json.dump({
+        "name": "Volné kurty",
+        "short_name": "Volné kurty",
+        "start_url": "./",
+        "display": "standalone",
+        "background_color": bg_hex,
+        "theme_color": bg_hex,
+        "icons": icons,
+    }, open(os.path.join(out_dir, "manifest.webmanifest"), "w", encoding="utf-8"), ensure_ascii=False)
+    sw_assets = ["./", "index.html", "manifest.webmanifest"] + [ic["src"] for ic in icons]
+    open(os.path.join(out_dir, "sw.js"), "w", encoding="utf-8").write(EXPORT_SW % json.dumps(sw_assets))
     open(os.path.join(out_dir, ".nojekyll"), "w").close()
     return len(all_slots), errs
 
