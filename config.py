@@ -162,6 +162,20 @@ CLUBSPIRE = [
         "delay": 1.2,
         "enabled": True,
     },
+    {
+        "city": "brno",
+        "sport": "squash",
+        "name": "Fitness Boby",
+        "maps": "https://maps.app.goo.gl/f1viLAhFfxHbN38o9",
+        "base": "https://rezervace.fitnessboby.cz:28080",
+        "sport_name": "Squash",
+        "sport_index": 0,
+        "sport_count": 2,
+        "days_ahead": 14,
+        "parallel": 1,
+        "delay": 1.2,
+        "enabled": True,
+    },
 ]
 VIKTORIA = CLUBSPIRE[0]
 

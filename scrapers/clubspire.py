@@ -134,7 +134,7 @@ def parse_clubspire(html, now=None, block=None):
     for m in _VK_CELL.finditer(html):
         cls, href, start, rest = m.groups()
         court = re.search(r"lesson_description'>\s*([^<]+?)\s*<", rest)
-        price = re.search(r"<strong>(\d+)\s*Kč</strong>\s*/(\d+)\s*min", rest)
+        price = re.search(r"<strong>(\d+)(?:,\d+)?\s*Kč</strong>\s*/(\d+)\s*min", rest)
         b0 = dt.datetime.strptime(start, "%Y-%m-%dT%H:%M")
         if b0 < now:
             continue
