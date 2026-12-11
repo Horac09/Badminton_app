@@ -133,26 +133,26 @@ class ClubClassicClient:
     def _ensure_session(self):
         if self._st["initialized"]:
             return
-        code, html, final_url = self._raw_get(self.root_url)
+        code, html, final_url = self._raw_get(self.entry_url)
         if code == 403:
             self.last_error_html = html
             title = re.search(r"<title>\s*(.*?)\s*</title>", html, re.S | re.I)
             reason = clean_txt(title.group(1)) if title else "403 Forbidden"
-            raise RuntimeError(f"HTTP 403 na úvodní stránce ({reason} – server blokuje požadavky z této IP/sítě)")
+            raise RuntimeError(f"HTTP 403 na {self.entry_url} ({reason})")
         if code >= 400:
-            raise RuntimeError(f"HTTP {code} při inicializaci session na {self.root_url}")
+            raise RuntimeError(f"HTTP {code} při inicializaci session na {self.entry_url}")
         self._st["initialized"] = True
-        self._st["last_url"] = final_url or self.root_url
+        self._st["last_url"] = final_url or self.entry_url
         self._sync_season_id(html)
 
     def _sync_season_id(self, html):
         label = (self.c.get("sport_label") or "").strip().lower()
         if not label or self._checked_menu:
             return False
-        self._checked_menu = True
         menu = re.search(r'<div id="page-menu">(.*?)</div>', html, re.S | re.I)
         if not menu:
             return False
+        self._checked_menu = True
         items = re.findall(
             r'page=day_overview(?:&amp;|&)id=(\d+)[^>]*>.*?<span[^>]*>([^<]+)</span>',
             menu.group(1),
@@ -166,7 +166,7 @@ class ClubClassicClient:
                     return True
                 return False
         return False
-
+    
     def fetch(self, date):
         self._ensure_session()
         url = self.day_url(date)
