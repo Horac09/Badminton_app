@@ -328,19 +328,6 @@ CLUBCLASSIC = [
         "delay": 1.5,
         "enabled": True,
     },
-    {
-        "city": "brno",
-        "sport": "beach",
-        "name": "Club Classic",
-        "maps": "https://maps.app.goo.gl/An6Ys4m3gGafoq4L9",
-        "url": "https://rezervace.clubclassic.cz/index.php",
-        "activity_id": "21",          # pouze letní sezóna (id=21)
-        "sport_label": "Beach volejbal",
-        "days_ahead": 14,
-        "parallel": 1,
-        "delay": 1.5,
-        "enabled": True,
-    },
 ]
 
 # --- iSportSystem (*.isportsystem.cz – Draken Brno, …)
