@@ -7,11 +7,11 @@ REFRESH_MIN = 30              # obnova dat na pozadí (min)
 NIGHT_PAUSE = (0, 6)          # mezi 00:00 a 06:00 neobnovovat na pozadí (None = vypnout)
 MANUAL_COOLDOWN_SEC = 60      # minimální rozestup mezi ručním kliknutím na Obnovit
 DAYS_AHEAD = 14               # kolik dní dopředu načítat (výchozí)
-MAX_WORKERS = 3               # max. souběžných vláken napříč různými servery
+MAX_WORKERS = 5               # max. souběžných vláken napříč různými servery (PER_HOST=1 stále chrání každý web)
 PER_HOST = 1                  # max. 1 souběžné spojení na jeden web
 TIMEOUT = (8, 22)             # (connect, read) timeout v sekundách
-RETRIES = 1                   # při selhání spojení neopakovat v témže kole
-MAX_FAILS_IN_ROW = 1          # po 1 neúspěšném dni web v tomto kole vzdáme
+RETRIES = 2                   # 1 opakování s novou session při výpadku spojení / SSLEOFError
+MAX_FAILS_IN_ROW = 2          # po 2 neúspěšných dnech za sebou web v tomto kole vzdáme
 GRID_STEP_MIN = 30            # řádek mřížky = 30 min
 GRID_DAY_FROM = "07:00"       # mřížka vždy ukáže aspoň tento rozsah (i bez volných termínů)
 GRID_DAY_TO = "22:00"

@@ -27,7 +27,7 @@ OVERLOAD_HTTP_CODES = {429, 502, 503, 504}
 
 
 @contextmanager
-def host_slot(url_or_host, n=PER_HOST, cooldown=1.0):
+def host_slot(url_or_host, n=PER_HOST, cooldown=2.0):
     host = urlparse(url_or_host).hostname or url_or_host
     with _host_locks_guard:
         sem = _host_locks.setdefault(host, threading.BoundedSemaphore(n))
